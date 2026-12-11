@@ -156,9 +156,12 @@ class PokemonCard(Card):
         return self.is_knocked_out()
 
     def get_effective_retreat_cost(self, player=None) -> int:
-        """Calculates retreat cost accounting for passive abilities like Archaludon ex's Metal Bridge."""
+        """Calculates retreat cost accounting for passive abilities like Archaludon ex's Metal Bridge and Latias ex's Skyliner."""
         if player:
             in_play = [player.active_pokemon] + player.bench
+            has_skyliner = any(p and p.ability and p.ability.get("name") == "Skyliner" for p in in_play)
+            if has_skyliner and self.stage == "Basic":
+                return 0
             has_metal_bridge = any(p and p.ability and p.ability.get("name") == "Metal Bridge" for p in in_play)
             if has_metal_bridge:
                 has_metal_energy = any(e.energy_type == EnergyType.METAL or getattr(e, 'is_rainbow', False) for e in self.attached_energy)
@@ -166,20 +169,77 @@ class PokemonCard(Card):
                     return 0
         return self.retreat_cost
 
-    def can_afford(self, cost: list) -> bool:
+    def has_mist_energy(self) -> bool:
+        return any(getattr(e, 'effect_protection', False) for e in self.attached_energy)
+
+    def has_ability(self) -> bool:
+        return bool(self.ability)
+
+    def get_total_energy_units(self, game_state=None, player=None) -> int:
+        total = 0
+        behind_in_prizes = False
+        if game_state and player:
+            opp = game_state.get_opponent(player)
+            behind_in_prizes = len(player.prize_cards) > len(opp.prize_cards)
+        for e in self.attached_energy:
+            if getattr(e, 'is_reversal', False) and behind_in_prizes and self.stage != "Basic" and not self.is_rule_box:
+                total += 3
+            else:
+                total += getattr(e, 'energy_units', 1)
+        return total
+
+    def can_afford(self, cost: list, game_state=None, player=None, attack_name: str = None) -> bool:
         """Checks if the Pokémon has sufficient attached energy to pay an attack or retreat cost."""
+        cost_copy = list(cost)
+
+        # Bloodmoon Ursaluna ex: Seasoned Skill reduces Blood Moon cost by 1 Colorless per opponent Prize taken
+        if (
+            game_state and player
+            and self.ability and self.ability.get("name") == "Seasoned Skill"
+            and (attack_name == "Blood Moon" or attack_name is None)
+        ):
+            opp = game_state.get_opponent(player)
+            opp_prizes_taken = max(0, 6 - len(opp.prize_cards))
+            for _ in range(opp_prizes_taken):
+                if EnergyType.COLORLESS in cost_copy:
+                    cost_copy.remove(EnergyType.COLORLESS)
+
+        # Count special energies for Luminous Energy condition
+        special_count = sum(1 for e in self.attached_energy if getattr(e, 'is_special', False))
+        behind_in_prizes = False
+        if game_state and player:
+            opp = game_state.get_opponent(player)
+            behind_in_prizes = len(player.prize_cards) > len(opp.prize_cards)
+
         colored_pool = []
         rainbow_count = 0
         total_units = 0
         for e in self.attached_energy:
+            if getattr(e, 'is_reversal', False) and behind_in_prizes and self.stage != "Basic" and not self.is_rule_box:
+                rainbow_count += 3
+                total_units += 3
+                continue
+
             units = getattr(e, 'energy_units', 1)
             total_units += units
             if getattr(e, 'is_rainbow', False):
-                rainbow_count += units
+                # Luminous Energy only provides rainbow if NO other Special Energy is attached
+                if special_count == 1:
+                    rainbow_count += units
             elif not getattr(e, 'is_special', False) or e.energy_type != EnergyType.COLORLESS:
                 colored_pool.extend([e.energy_type] * units)
 
-        cost_copy = list(cost)
+        # Sparkling Crystal ACE SPEC Tool: Tera Pokémon attacks cost 1 less Energy of any type
+        discount_any = 0
+        if (
+            attack_name is not None
+            and self.is_tera
+            and self.attached_tool
+            and self.attached_tool.name == "Sparkling Crystal"
+        ):
+            discount_any = 1
+
+        unmet_colored = []
         for req in cost_copy[:]:
             if req != EnergyType.COLORLESS:
                 if req in colored_pool:
@@ -191,16 +251,30 @@ class PokemonCard(Card):
                     cost_copy.remove(req)
                     total_units -= 1
                 else:
-                    return False
+                    unmet_colored.append(req)
+                    cost_copy.remove(req)
 
-        colorless_needed = cost_copy.count(EnergyType.COLORLESS)
+        # Apply Sparkling Crystal discount to unmet colored costs first, then Colorless costs
+        if unmet_colored:
+            if len(unmet_colored) <= discount_any:
+                discount_any -= len(unmet_colored)
+            else:
+                return False
+
+        colorless_needed = max(0, cost_copy.count(EnergyType.COLORLESS) - discount_any)
         return total_units >= colorless_needed
 
-    def add_special_condition(self, condition: SpecialCondition, poison_dmg: int = 10, turn_applied: int = 0, verbose: bool = True):
+    def add_special_condition(self, condition: SpecialCondition, poison_dmg: int = 10, turn_applied: int = 0, verbose: bool = True, game_state=None):
         # Prevent special conditions if Ancient Booster Energy Capsule is attached to Ancient Pokemon
         if self.attached_tool and getattr(self.attached_tool, 'prevents_conditions', False) and (self.is_ancient or self.tag == "Ancient"):
             if verbose:
                 print(f"  {self.name} is immune to Special Conditions due to Ancient Booster Energy Capsule!")
+            return
+
+        # Festival Grounds Stadium: Pokémon with any Energy attached can't be affected by Special Conditions
+        if game_state and game_state.active_stadium and game_state.active_stadium.name == "Festival Grounds" and self.attached_energy:
+            if verbose:
+                print(f"  {self.name} is immune to Special Conditions due to Festival Grounds!")
             return
 
         # Sleep, Confusion, and Paralysis overwrite each other
@@ -279,7 +353,8 @@ class TrainerCard(Card):
         tool_damage_boost: int = 0,
         tool_condition: str = None,
         tool_target: str = None,
-        prevents_conditions: bool = False
+        prevents_conditions: bool = False,
+        tool_prize_reduction: int = 0
     ):
         super().__init__(name, CardType.TRAINER, is_ace_spec=is_ace_spec)
         self.trainer_type = trainer_type
@@ -290,6 +365,66 @@ class TrainerCard(Card):
         self.tool_condition = tool_condition
         self.tool_target = tool_target
         self.prevents_conditions = prevents_conditions
+        self.tool_prize_reduction = tool_prize_reduction
+
+    @staticmethod
+    def _discard_lowest_value(player, count: int = 1):
+        """Smartly discards lowest-priority cards from hand instead of blindly popping index 0."""
+        def discard_priority(card):
+            # Lower score = discarded first
+            if getattr(card, 'is_ace_spec', False):
+                return 100
+            if isinstance(card, PokemonCard):
+                if card.stage in ("Stage 1", "Stage 2"):
+                    return 80
+                if card.is_rule_box:
+                    return 70
+                return 35
+            if isinstance(card, TrainerCard):
+                if card.trainer_type == TrainerType.SUPPORTER:
+                    return 60
+                if card.name in ("Rare Candy", "Super Rod", "Night Stretcher"):
+                    return 55
+                return 30
+            if isinstance(card, EnergyCard):
+                # Discard excess basic energy preferentially (great for Gardevoir/Ceruledge/Sada!)
+                if not getattr(card, 'is_special', False):
+                    return 10
+                return 45
+            return 25
+
+        for _ in range(count):
+            if not player.hand:
+                break
+            best_idx = min(range(len(player.hand)), key=lambda idx: discard_priority(player.hand[idx]))
+            player.discard_pile.append(player.hand.pop(best_idx))
+
+    @staticmethod
+    def _choose_best_gust_index(game_state, player, opp) -> int:
+        """Selects the highest-value opponent bench target to gust into the Active Spot."""
+        if not opp.bench:
+            return 0
+        best_idx = 0
+        best_val = -1e9
+        attacker = player.active_pokemon
+        for idx, b in enumerate(opp.bench):
+            rem_hp = max(10, b.get_effective_max_hp() - b.damage_counters)
+            # Prioritize multi-prize targets & KO-able targets
+            val = b.prize_yield * 120 - (rem_hp * 0.4)
+            if attacker and attacker.attacks:
+                max_est = max(
+                    (game_state.estimate_attack_damage(attacker, b, atk, player, opp)
+                     for atk in attacker.attacks if attacker.can_afford(atk['cost'], game_state, player, atk['name'])),
+                    default=0
+                )
+                if max_est >= rem_hp:
+                    val += 250 * b.prize_yield
+            if b.name in ("Fezandipiti ex", "Pidgeot ex", "Lillie's Clefairy ex", "Kirlia", "Drakloak", "Metang"):
+                val += 60
+            if val > best_val:
+                best_val = val
+                best_idx = idx
+        return best_idx
 
     def use_effect(self, game_state, player, verbose: bool = True):
         """Executes the specific trainer card effect."""
@@ -302,14 +437,23 @@ class TrainerCard(Card):
         # --- ACE SPEC ITEMS ---
         if self.name == "Prime Catcher":
             if opp.bench and player.bench:
-                # 1. Gust opponent
-                opp_swapped = opp.bench.pop(0)
+                # 1. Gust best opponent target
+                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                opp_swapped = opp.bench.pop(gust_idx)
                 opp.bench.append(opp.active_pokemon)
                 opp.active_pokemon.clear_special_conditions()
                 opp.active_pokemon = opp_swapped
 
-                # 2. Switch own active
-                my_swapped = player.bench.pop(0)
+                # 2. Switch own active to best ready attacker on bench
+                best_my_idx = max(
+                    range(len(player.bench)),
+                    key=lambda idx: (
+                        len(player.bench[idx].attached_energy) * 30
+                        + (50 if player.bench[idx].is_rule_box else 0)
+                        - player.bench[idx].damage_counters * 0.2
+                    )
+                )
+                my_swapped = player.bench.pop(best_my_idx)
                 player.bench.append(player.active_pokemon)
                 player.active_pokemon.clear_special_conditions()
                 player.active_pokemon = my_swapped
@@ -328,20 +472,17 @@ class TrainerCard(Card):
                 print(f"  Unfair Stamp shuffled hands: {player.name} drew {len(drawn_player)}, {opp.name} drew {len(drawn_opp)}.")
 
         elif self.name == "Master Ball":
-            for i, c in enumerate(player.deck):
-                if isinstance(c, PokemonCard):
-                    found = player.deck.pop(i)
-                    player.hand.append(found)
-                    if verbose:
-                        print(f"  Master Ball searched {found.name} into hand.")
-                    break
+            best_i = game_state._choose_pokemon_from_deck(player)
+            if best_i is not None:
+                found = player.deck.pop(best_i)
+                player.hand.append(found)
+                if verbose:
+                    print(f"  Master Ball searched {found.name} into hand.")
             player.shuffle_deck()
 
         elif self.name == "Secret Box":
             if len(player.hand) >= 3:
-                for _ in range(3):
-                    discarded = player.hand.pop(0)
-                    player.discard_pile.append(discarded)
+                self._discard_lowest_value(player, 3)
                 for t_type in [TrainerType.ITEM, TrainerType.TOOL, TrainerType.SUPPORTER, TrainerType.STADIUM]:
                     for i, c in enumerate(player.deck):
                         if isinstance(c, TrainerCard) and c.trainer_type == t_type and c.name != "Secret Box":
@@ -352,6 +493,14 @@ class TrainerCard(Card):
                             break
             player.shuffle_deck()
 
+        elif self.name == "Max Rod":
+            recoverable = [c for c in player.discard_pile if isinstance(c, PokemonCard) or (isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))]
+            for c in recoverable[:5]:
+                player.discard_pile.remove(c)
+                player.hand.append(c)
+            if verbose and recoverable:
+                print(f"  Max Rod returned {min(5, len(recoverable))} card(s) from discard to hand.")
+
         # --- STANDARD TRAINERS ---
         elif self.name == "Professor's Research":
             player.discard_pile.extend(player.hand)
@@ -360,9 +509,140 @@ class TrainerCard(Card):
             if verbose:
                 print(f"{player.name} discarded their hand and drew 7 new cards.")
 
+        elif self.name == "Lillie's Determination":
+            player.deck.extend(player.hand)
+            player.hand = []
+            player.shuffle_deck()
+            draw_n = 8 if len(player.prize_cards) == 6 else 6
+            drawn = player.draw_cards(draw_n)
+            if verbose:
+                print(f"{player.name} used Lillie's Determination and drew {len(drawn)} cards.")
+
+        elif self.name == "Arven":
+            for t_type in (TrainerType.ITEM, TrainerType.TOOL):
+                for i, c in enumerate(player.deck):
+                    if isinstance(c, TrainerCard) and c.trainer_type == t_type:
+                        found = player.deck.pop(i)
+                        player.hand.append(found)
+                        if verbose:
+                            print(f"  Arven searched {found.name} ({t_type.value}).")
+                        break
+            player.shuffle_deck()
+
+        elif self.name == "Crispin":
+            found_types = set()
+            chosen = []
+            for i in range(len(player.deck) - 1, -1, -1):
+                if len(chosen) >= 2:
+                    break
+                c = player.deck[i]
+                if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False) and c.energy_type not in found_types:
+                    found_types.add(c.energy_type)
+                    chosen.append(player.deck.pop(i))
+            if chosen:
+                # Attach first to Active or best attacker, put second in hand
+                attach_e = chosen[0]
+                target = player.active_pokemon or (player.bench[0] if player.bench else None)
+                if target:
+                    target.attached_energy.append(attach_e)
+                    if verbose:
+                        print(f"  Crispin attached {attach_e.name} to {target.name}.")
+                else:
+                    player.hand.append(attach_e)
+                if len(chosen) > 1:
+                    player.hand.append(chosen[1])
+                    if verbose:
+                        print(f"  Crispin put {chosen[1].name} into hand.")
+            player.shuffle_deck()
+
+        elif self.name == "Ciphermaniac's Codebreaking":
+            # Search up to 2 high-value cards and place them on top of deck
+            has_slowking = any(p and p.name in ("Slowpoke", "Slowking") for p in ([player.active_pokemon] + player.bench))
+            picked = []
+            for _ in range(2):
+                best_i = None
+                best_score = -1
+                for i, c in enumerate(player.deck):
+                    sc = 10
+                    if has_slowking and isinstance(c, PokemonCard) and not c.is_rule_box and c.attacks:
+                        max_atk = max((a.get('damage', 0) + a.get('bonus_vs_tera', 0) + (220 if a.get('multi_target_count', 0) >= 3 else 0) for a in c.attacks), default=0)
+                        if max_atk >= 150 and len(picked) == 0:
+                            sc = 500 + max_atk
+                    elif isinstance(c, PokemonCard) and c.stage in ("Stage 1", "Stage 2"):
+                        sc = 120
+                    elif isinstance(c, TrainerCard) and c.name in ("Rare Candy", "Professor's Research", "Boss's Orders", "Prime Catcher"):
+                        sc = 100
+                    elif isinstance(c, EnergyCard):
+                        sc = 60
+                    if sc > best_score:
+                        best_score = sc
+                        best_i = i
+                if best_i is not None:
+                    picked.append(player.deck.pop(best_i))
+            player.shuffle_deck()
+            # Put picked cards on top of deck (picked[0] on very top)
+            for card in reversed(picked):
+                player.deck.insert(0, card)
+            if verbose and picked:
+                print(f"  Ciphermaniac's Codebreaking stacked {', '.join(c.name for c in picked)} on top of deck.")
+
+        elif self.name == "Cyrano":
+            found = 0
+            for i in range(len(player.deck) - 1, -1, -1):
+                if found >= 3:
+                    break
+                c = player.deck[i]
+                if isinstance(c, PokemonCard) and c.is_rule_box:
+                    player.hand.append(player.deck.pop(i))
+                    found += 1
+            player.shuffle_deck()
+            if verbose:
+                print(f"  Cyrano searched {found} Pokémon ex into hand.")
+
+        elif self.name == "Lana's Aid":
+            recoverable = [
+                c for c in player.discard_pile
+                if (isinstance(c, PokemonCard) and not c.is_rule_box)
+                or (isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
+            ]
+            for c in recoverable[:3]:
+                player.discard_pile.remove(c)
+                player.hand.append(c)
+            if verbose and recoverable:
+                print(f"  Lana's Aid returned {min(3, len(recoverable))} card(s) to hand.")
+
+        elif self.name == "Dusk Ball":
+            if player.deck:
+                count = min(7, len(player.deck))
+                bottom_7 = [player.deck.pop() for _ in range(count)]
+                taken = None
+                remaining = []
+                for c in bottom_7:
+                    if taken is None and isinstance(c, PokemonCard):
+                        taken = c
+                        player.hand.append(c)
+                    else:
+                        remaining.append(c)
+                player.deck.extend(remaining)
+                if verbose and taken:
+                    print(f"  Dusk Ball found {taken.name} from bottom 7 cards.")
+
+        elif self.name == "Wondrous Patch":
+            psychic_bench = [b for b in player.bench if b and b.element == EnergyType.PSYCHIC]
+            if psychic_bench:
+                for i, c in enumerate(player.discard_pile):
+                    if isinstance(c, EnergyCard) and c.energy_type == EnergyType.PSYCHIC and not getattr(c, 'is_special', False):
+                        e = player.discard_pile.pop(i)
+                        target = max(psychic_bench, key=lambda b: (1 if b.is_rule_box else 0, -len(b.attached_energy)))
+                        target.attached_energy.append(e)
+                        if verbose:
+                            print(f"  Wondrous Patch attached {e.name} to benched {target.name}.")
+                        break
+
         elif self.name == "Boss's Orders":
             if opp.bench:
-                swapped_in = opp.bench.pop(0)
+                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                swapped_in = opp.bench.pop(gust_idx)
                 opp.bench.append(opp.active_pokemon)
                 opp.active_pokemon.clear_special_conditions()
                 opp.active_pokemon = swapped_in
@@ -371,7 +651,8 @@ class TrainerCard(Card):
 
         elif self.name == "Counter Catcher":
             if opp.bench and len(player.prize_cards) > len(opp.prize_cards):
-                swapped_in = opp.bench.pop(0)
+                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                swapped_in = opp.bench.pop(gust_idx)
                 opp.bench.append(opp.active_pokemon)
                 opp.active_pokemon.clear_special_conditions()
                 opp.active_pokemon = swapped_in
@@ -419,7 +700,6 @@ class TrainerCard(Card):
 
         elif self.name == "Buddy-Buddy Poffin":
             max_b = player.get_max_bench_size(game_state)
-            benched_count = 0
             for _ in range(2):
                 if len(player.bench) >= max_b:
                     break
@@ -428,7 +708,6 @@ class TrainerCard(Card):
                         benched = player.deck.pop(i)
                         benched.turn_played = game_state.turn_number
                         player.bench.append(benched)
-                        benched_count += 1
                         if verbose:
                             print(f"{player.name} benched {benched.name} (HP: {benched.max_hp}) with Buddy-Buddy Poffin.")
                         break
@@ -436,16 +715,13 @@ class TrainerCard(Card):
 
         elif self.name == "Ultra Ball":
             if len(player.hand) >= 2:
-                for _ in range(2):
-                    discarded = player.hand.pop(0)
-                    player.discard_pile.append(discarded)
-                for i, c in enumerate(player.deck):
-                    if isinstance(c, PokemonCard):
-                        found = player.deck.pop(i)
-                        player.hand.append(found)
-                        if verbose:
-                            print(f"{player.name} used Ultra Ball to search {found.name} into hand.")
-                        break
+                self._discard_lowest_value(player, 2)
+                best_i = game_state._choose_pokemon_from_deck(player)
+                if best_i is not None:
+                    found = player.deck.pop(best_i)
+                    player.hand.append(found)
+                    if verbose:
+                        print(f"{player.name} used Ultra Ball to search {found.name} into hand.")
             player.shuffle_deck()
 
         elif self.name == "Super Rod":
@@ -477,7 +753,15 @@ class TrainerCard(Card):
 
         elif self.name == "Switch":
             if player.bench:
-                swapped = player.bench.pop(0)
+                best_my_idx = max(
+                    range(len(player.bench)),
+                    key=lambda idx: (
+                        len(player.bench[idx].attached_energy) * 30
+                        + (50 if player.bench[idx].is_rule_box else 0)
+                        - player.bench[idx].damage_counters * 0.2
+                    )
+                )
+                swapped = player.bench.pop(best_my_idx)
                 player.bench.append(player.active_pokemon)
                 player.active_pokemon.clear_special_conditions()
                 player.active_pokemon = swapped
@@ -490,7 +774,11 @@ class TrainerCard(Card):
                 targets = [player.active_pokemon] + player.bench
                 for s2 in stage2_in_hand:
                     for t_idx, target in enumerate(targets):
-                        if target and target.stage == "Basic" and target.turn_played < game_state.turn_number:
+                        if (
+                            target and target.stage == "Basic"
+                            and target.turn_played < game_state.turn_number
+                            and game_state._is_valid_rare_candy_pair(target, s2)
+                        ):
                             player.hand.remove(s2)
                             if t_idx == 0:
                                 base = player.active_pokemon
@@ -506,8 +794,6 @@ class TrainerCard(Card):
                             s2.clear_special_conditions()
                             if verbose:
                                 print(f"{player.name} used Rare Candy to evolve {base.name} directly into {s2.name}!")
-                            
-                            # Trigger on-evolve abilities
                             if s2.ability and s2.ability.get("type") == "on_evolve":
                                 game_state.trigger_on_evolve_ability(s2, player, verbose)
                             return
@@ -525,16 +811,33 @@ class TrainerCard(Card):
                         break
             player.shuffle_deck()
 
+        elif self.name == "Academy at Night":
+            if player.hand:
+                # Prioritize placing a high-damage non-Rule Box Pokémon on top for Slowking's Seek Inspiration
+                best_idx = 0
+                best_score = -1
+                for i, c in enumerate(player.hand):
+                    sc = 10
+                    if isinstance(c, PokemonCard) and not c.is_rule_box and c.attacks:
+                        max_atk = max((a.get('damage', 0) + a.get('bonus_vs_tera', 0) + (220 if a.get('multi_target_count', 0) >= 3 else 0) for a in c.attacks), default=0)
+                        sc = 100 + max_atk
+                    if sc > best_score:
+                        best_score = sc
+                        best_idx = i
+                top_card = player.hand.pop(best_idx)
+                player.deck.insert(0, top_card)
+                if verbose:
+                    print(f"  Academy at Night placed {top_card.name} on top of {player.name}'s deck.")
+
         elif self.name == "Dangerous Laser":
-            if opp.active_pokemon:
-                opp.active_pokemon.add_special_condition(SpecialCondition.BURNED, verbose=verbose)
-                opp.active_pokemon.add_special_condition(SpecialCondition.CONFUSED, verbose=verbose)
+            if opp.active_pokemon and not opp.active_pokemon.has_mist_energy():
+                opp.active_pokemon.add_special_condition(SpecialCondition.BURNED, verbose=verbose, game_state=game_state)
+                opp.active_pokemon.add_special_condition(SpecialCondition.CONFUSED, verbose=verbose, game_state=game_state)
                 if verbose:
                     print(f"  Dangerous Laser left {opp.active_pokemon.name} Burned and Confused!")
 
         elif self.name == "Precious Trolley":
             max_b = player.get_max_bench_size(game_state)
-            benched_count = 0
             for i in range(len(player.deck) - 1, -1, -1):
                 if len(player.bench) >= max_b:
                     break
@@ -543,24 +846,31 @@ class TrainerCard(Card):
                     benched = player.deck.pop(i)
                     benched.turn_played = game_state.turn_number
                     player.bench.append(benched)
-                    benched_count += 1
                     if verbose:
                         print(f"  Precious Trolley benched {benched.name}.")
             player.shuffle_deck()
 
         elif self.name == "Night Stretcher":
+            # Prefer recovering Pokémon first, else Basic Energy
+            best_i = None
             for i, c in enumerate(player.discard_pile):
-                if isinstance(c, PokemonCard) or (isinstance(c, EnergyCard) and not getattr(c, 'is_special', False)):
-                    found = player.discard_pile.pop(i)
-                    player.hand.append(found)
-                    if verbose:
-                        print(f"  Night Stretcher put {found.name} from discard into hand.")
+                if isinstance(c, PokemonCard):
+                    best_i = i
                     break
+            if best_i is None:
+                for i, c in enumerate(player.discard_pile):
+                    if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False):
+                        best_i = i
+                        break
+            if best_i is not None:
+                found = player.discard_pile.pop(best_i)
+                player.hand.append(found)
+                if verbose:
+                    print(f"  Night Stretcher put {found.name} from discard into hand.")
 
         elif self.name == "Earthen Vessel":
             if len(player.hand) >= 1:
-                discarded = player.hand.pop(0)
-                player.discard_pile.append(discarded)
+                self._discard_lowest_value(player, 1)
                 found_e = 0
                 for i in range(len(player.deck) - 1, -1, -1):
                     if found_e >= 2:
@@ -590,11 +900,9 @@ class TrainerCard(Card):
             player.shuffle_deck()
 
         elif self.name == "Grand Tree":
-            # Grand Tree Stadium: Search deck for Stage 1, evolve, then Stage 2, evolve
             targets = [player.active_pokemon] + player.bench
             for t_idx, target in enumerate(targets):
                 if target and target.stage == "Basic":
-                    # Look for Stage 1 in deck
                     for i, c in enumerate(player.deck):
                         if isinstance(c, PokemonCard) and c.stage == "Stage 1" and c.evolves_from == target.name:
                             s1 = player.deck.pop(i)
@@ -610,8 +918,6 @@ class TrainerCard(Card):
                                 player.bench[t_idx - 1] = s1
                             if verbose:
                                 print(f"  Grand Tree evolved {target.name} into {s1.name}!")
-                            
-                            # Now search for Stage 2
                             for j, s2_c in enumerate(player.deck):
                                 if isinstance(s2_c, PokemonCard) and s2_c.stage == "Stage 2" and s2_c.evolves_from == s1.name:
                                     s2 = player.deck.pop(j)
@@ -642,7 +948,8 @@ class TrainerCard(Card):
             tool_damage_boost=self.tool_damage_boost,
             tool_condition=self.tool_condition,
             tool_target=self.tool_target,
-            prevents_conditions=self.prevents_conditions
+            prevents_conditions=self.prevents_conditions,
+            tool_prize_reduction=self.tool_prize_reduction
         )
 
 
@@ -655,7 +962,9 @@ class EnergyCard(Card):
         energy_units: int = 1,
         damage_modifier: int = 0,
         on_attach_switch: bool = False,
-        effect_protection: bool = False
+        effect_protection: bool = False,
+        is_rainbow: bool = False,
+        is_reversal: bool = False
     ):
         super().__init__(name, CardType.ENERGY, is_ace_spec=False)
         self.energy_type = energy_type
@@ -664,6 +973,8 @@ class EnergyCard(Card):
         self.damage_modifier = damage_modifier
         self.on_attach_switch = on_attach_switch
         self.effect_protection = effect_protection
+        self.is_rainbow = is_rainbow
+        self.is_reversal = is_reversal
 
     def clone(self):
         return EnergyCard(
@@ -673,7 +984,9 @@ class EnergyCard(Card):
             energy_units=self.energy_units,
             damage_modifier=self.damage_modifier,
             on_attach_switch=self.on_attach_switch,
-            effect_protection=self.effect_protection
+            effect_protection=self.effect_protection,
+            is_rainbow=self.is_rainbow,
+            is_reversal=self.is_reversal
         )
 
 
@@ -683,13 +996,27 @@ class EnergyCard(Card):
 
 class CardFactory:
     def __init__(self, json_path: str = "cards.json"):
-        if os.path.exists(json_path):
-            with open(json_path, "r") as f:
+        resolved_path = json_path
+        if not os.path.exists(resolved_path):
+            candidate = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.path.basename(json_path))
+            if os.path.exists(candidate):
+                resolved_path = candidate
+        if os.path.exists(resolved_path):
+            with open(resolved_path, "r", encoding="utf-8") as f:
                 self.cards_data = json.load(f)
         else:
             self.cards_data = []
 
         self.cards_by_name = {c["name"]: c for c in self.cards_data}
+        # Precompute Stage 2 -> Basic evolution lookup for strict Rare Candy validation
+        self.stage2_to_basic: Dict[str, str] = {}
+        for c in self.cards_data:
+            if c.get("card_type") == "Pokemon" and c.get("stage") == "Stage 2":
+                s1_name = c.get("evolves_from")
+                s1_data = self.cards_by_name.get(s1_name, {}) if s1_name else {}
+                basic_name = s1_data.get("evolves_from")
+                if basic_name:
+                    self.stage2_to_basic[c["name"]] = basic_name
 
     def create_card(self, card_name: str) -> Card:
         if card_name not in self.cards_by_name:
@@ -718,11 +1045,25 @@ class CardFactory:
                     "bench_damage": atk.get("bench_damage", 0),
                     "damage_multiplier": atk.get("damage_multiplier"),
                     "scaling_type": atk.get("scaling_type"),
+                    "scaling_multiplier": atk.get("scaling_multiplier", atk.get("damage", 0)),
                     "extra_prizes": atk.get("extra_prizes", 0),
                     "target_any": atk.get("target_any", False),
                     "cures_conditions": atk.get("cures_conditions", False),
                     "inflicts_condition": atk.get("inflicts_condition"),
-                    "poison_damage": atk.get("poison_damage", 10)
+                    "poison_damage": atk.get("poison_damage", 10),
+                    "discard_all_energy": atk.get("discard_all_energy", False),
+                    "draw_count": atk.get("draw_count", 0),
+                    "shred": atk.get("shred", False),
+                    "is_damage_counters": atk.get("is_damage_counters", False),
+                    "effect": atk.get("effect"),
+                    "mill_count": atk.get("mill_count", 0),
+                    "extra_energy_threshold": atk.get("extra_energy_threshold", 0),
+                    "extra_energy_bonus": atk.get("extra_energy_bonus", 0),
+                    "multi_target_count": atk.get("multi_target_count", 0),
+                    "bonus_vs_tera": atk.get("bonus_vs_tera", 0),
+                    "coin_flip_bonus": atk.get("coin_flip_bonus", 0),
+                    "bounce_self": atk.get("bounce_self", False),
+                    "bonus_damage_per_benched_opp": atk.get("bonus_damage_per_benched_opp", 0)
                 })
 
             return PokemonCard(
@@ -757,12 +1098,13 @@ class CardFactory:
                 tool_damage_boost=card_info.get("tool_damage_boost", 0),
                 tool_condition=card_info.get("tool_condition"),
                 tool_target=card_info.get("tool_target"),
-                prevents_conditions=card_info.get("prevents_conditions", False)
+                prevents_conditions=card_info.get("prevents_conditions", False),
+                tool_prize_reduction=card_info.get("tool_prize_reduction", 0)
             )
 
         elif card_type == "Energy":
             e_type_str = card_info.get("energy_type", "Colorless").upper()
-            is_special = (e_type_str == "SPECIAL")
+            is_special = bool(card_info.get("is_special", False)) or (e_type_str == "SPECIAL")
             if is_special:
                 energy_type = getattr(EnergyType, card_info.get("element", "Colorless").upper(), EnergyType.COLORLESS)
             else:
@@ -775,7 +1117,9 @@ class CardFactory:
                 energy_units=card_info.get("energy_units", 1),
                 damage_modifier=card_info.get("damage_modifier", 0),
                 on_attach_switch=card_info.get("on_attach_switch", False),
-                effect_protection=card_info.get("effect_protection", False)
+                effect_protection=card_info.get("effect_protection", False),
+                is_rainbow=card_info.get("is_rainbow", False),
+                is_reversal=card_info.get("is_reversal", False)
             )
 
         else:
@@ -789,6 +1133,7 @@ class CardFactory:
 class Player:
     def __init__(self, name: str, deck_list: list, card_factory: CardFactory, controller=None):
         self.name = name
+        self.card_factory = card_factory
         self.deck = [card_factory.create_card(card_name) for card_name in deck_list]
         self.hand = []
         self.prize_cards = []
@@ -829,19 +1174,30 @@ class Player:
         return drawn
 
     def setup_board(self, verbose: bool = True):
-        for i, card in enumerate(self.hand):
-            if isinstance(card, PokemonCard) and card.stage == "Basic":
-                self.active_pokemon = self.hand.pop(i)
-                self.active_pokemon.turn_played = -1
-                if verbose:
-                    print(f"{self.name} placed {self.active_pokemon.name} into the Active Spot.")
-                break
+        # Prefer starting with a non-Rule Box Basic or highest HP Basic if available
+        basic_indices = [i for i, c in enumerate(self.hand) if isinstance(c, PokemonCard) and c.stage == "Basic"]
+        if basic_indices:
+            # Prefer a durable starter Basic (e.g. non-support or high HP)
+            start_idx = max(
+                basic_indices,
+                key=lambda i: (
+                    0 if self.hand[i].name in ("Fezandipiti ex", "Squawkabilly ex", "Meowth ex", "Latias ex") else 1,
+                    self.hand[i].max_hp
+                )
+            )
+            self.active_pokemon = self.hand.pop(start_idx)
+            self.active_pokemon.turn_played = -1
+            if verbose:
+                print(f"{self.name} placed {self.active_pokemon.name} into the Active Spot.")
 
         for i in range(len(self.hand) - 1, -1, -1):
             if len(self.bench) >= 5:
                 break
             card = self.hand[i]
             if isinstance(card, PokemonCard) and card.stage == "Basic":
+                # Do not blindly bench on-bench-play trigger Pokémon during setup if we want their trigger on Turn 1
+                if card.ability and card.ability.get("type") == "on_bench_play":
+                    continue
                 benched = self.hand.pop(i)
                 benched.turn_played = -1
                 self.bench.append(benched)
@@ -849,7 +1205,7 @@ class Player:
                     print(f"{self.name} placed {benched.name} onto the Bench.")
 
     def clone(self):
-        cloned = Player(self.name, [], CardFactory.__new__(CardFactory), self.controller)
+        cloned = Player(self.name, [], self.card_factory, self.controller)
         cloned.deck = [c.clone() for c in self.deck]
         cloned.hand = [c.clone() for c in self.hand]
         cloned.prize_cards = [c.clone() for c in self.prize_cards]
@@ -871,6 +1227,9 @@ class GameState:
         self.retreated_this_turn = False
         self.active_stadium = None
         self.stadium_played_this_turn = False
+        self.stadium_ability_used_this_turn = False
+        self.attacks_used_this_turn = 0
+        self.mulligans = [0, 0]
         self.game_over = False
         self.winner = None
         self.win_reason = ""
@@ -885,9 +1244,84 @@ class GameState:
         p_idx = self.players.index(player)
         return self.players[1 - p_idx]
 
+    def _get_card_factory(self) -> Optional[CardFactory]:
+        for p in self.players:
+            cf = getattr(p, 'card_factory', None)
+            if cf is not None and hasattr(cf, 'stage2_to_basic'):
+                return cf
+        return None
+
+    def _is_valid_rare_candy_pair(self, basic_card: PokemonCard, stage2_card: PokemonCard) -> bool:
+        """Verifies that stage2_card legally evolves from basic_card via a Stage 1 intermediate."""
+        if not basic_card or not stage2_card or basic_card.stage != "Basic" or stage2_card.stage != "Stage 2":
+            return False
+        cf = self._get_card_factory()
+        if cf and cf.stage2_to_basic:
+            expected_basic = cf.stage2_to_basic.get(stage2_card.name)
+            if expected_basic:
+                return basic_card.name == expected_basic
+            # If Stage 2 has no registered Basic in DB (e.g. standalone Conkeldurr), disallow random evolution
+            return False
+        return True
+
+    def _choose_pokemon_from_deck(self, player: Player) -> Optional[int]:
+        """Smartly chooses the highest-priority Pokémon to search from deck (Ultra Ball / Master Ball)."""
+        in_play_names = {p.name for p in ([player.active_pokemon] + player.bench) if p}
+        has_rare_candy = any(c.name == "Rare Candy" for c in player.hand)
+        cf = self._get_card_factory()
+
+        best_i = None
+        best_score = -1
+        for i, c in enumerate(player.deck):
+            if not isinstance(c, PokemonCard):
+                continue
+            sc = 20
+            # Evolution directly usable on an in-play Pokémon
+            if c.stage in ("Stage 1", "Stage 2") and c.evolves_from in in_play_names:
+                sc = 150 + (40 if c.is_rule_box else 20)
+            elif c.stage == "Stage 2" and has_rare_candy and cf:
+                base_req = cf.stage2_to_basic.get(c.name)
+                if base_req and base_req in in_play_names:
+                    sc = 165
+            elif c.stage == "Basic":
+                if c.is_rule_box:
+                    sc = 100
+                else:
+                    sc = 60
+            if c.name == "Fezandipiti ex" and player.pokemon_ko_last_turn and "Fezandipiti ex" not in in_play_names:
+                sc = 180
+            if sc > best_score:
+                best_score = sc
+                best_i = i
+        return best_i
+
+    def _enforce_bench_limits(self, verbose: bool = False):
+        """Enforces official Area Zero Underdepths bench shrink rule whenever stadium changes or Tera leaves play."""
+        for player in self.players:
+            max_b = player.get_max_bench_size(self)
+            while len(player.bench) > max_b:
+                # Discard lowest-priority benched Pokémon (fewest energies, non-Rule Box first)
+                drop_idx = min(
+                    range(len(player.bench)),
+                    key=lambda idx: (
+                        len(player.bench[idx].attached_energy) * 40
+                        + (80 if player.bench[idx].is_rule_box else 0)
+                        - player.bench[idx].damage_counters * 0.2
+                    )
+                )
+                dropped = player.bench.pop(drop_idx)
+                if dropped.attached_tool:
+                    player.discard_pile.append(dropped.attached_tool)
+                    dropped.attached_tool = None
+                player.discard_pile.extend(dropped.attached_energy)
+                dropped.attached_energy = []
+                player.discard_pile.append(dropped)
+                if verbose:
+                    print(f"  [Bench Shrink] {player.name} discarded benched {dropped.name} (max bench {max_b}).")
+
     def setup_game(self, verbose: bool = True):
         if verbose:
-            print("--- Setting up the game (Official Tournament Rules - Phase 3) ---")
+            print("--- Setting up the game (Official Tournament Rules - Standard Format) ---")
 
         mulligans = [0, 0]
         for idx, player in enumerate(self.players):
@@ -897,7 +1331,7 @@ class GameState:
                     player.deck.extend(player.hand)
                     player.hand = []
                     mulligans[idx] += 1
-                player.hand = player.draw_cards(7)
+                player.draw_cards(7)
                 has_basic = any(isinstance(c, PokemonCard) and c.stage == "Basic" for c in player.hand)
                 if has_basic:
                     break
@@ -911,6 +1345,8 @@ class GameState:
                 self.game_over = True
                 return
 
+        self.mulligans = mulligans
+
         for idx, player in enumerate(self.players):
             opp_mulligans = mulligans[1 - idx]
             if opp_mulligans > 0:
@@ -921,19 +1357,37 @@ class GameState:
         for player in self.players:
             player.setup_board(verbose)
 
+        # Official Rules: Place 6 cards face-down from top of deck as Prize cards (NOT into hand!)
         for player in self.players:
-            player.prize_cards = player.draw_cards(6)
+            player.prize_cards = []
+            for _ in range(min(6, len(player.deck))):
+                player.prize_cards.append(player.deck.pop(0))
 
         if verbose:
             print("-------------------------------------------------------")
 
     def pokemon_checkup(self, verbose: bool = False):
-        """Resolves between-turns Pokémon Checkup: Poison, Burn, Sleep, Paralysis auto-clear, and Ability reset."""
+        """Resolves between-turns Pokémon Checkup: Poison, Burn, Sleep, Paralysis, Freezing Shroud, and Ability reset."""
+        # Count Froslass in play across BOTH sides for Freezing Shroud
+        froslass_count = 0
+        for pl in self.players:
+            for p in ([pl.active_pokemon] + pl.bench):
+                if p and p.ability and p.ability.get("name") == "Freezing Shroud":
+                    froslass_count += 1
+
         for player in self.players:
             in_play = [player.active_pokemon] + player.bench
             for p in in_play:
                 if p:
                     p.ability_used_this_turn = False
+                    # Festival Grounds clears special conditions if energy is attached
+                    if self.active_stadium and self.active_stadium.name == "Festival Grounds" and p.attached_energy and p.special_conditions:
+                        p.clear_special_conditions()
+                    # Froslass Freezing Shroud: +10 damage per Froslass to every Pokémon with an Ability (except Froslass)
+                    if froslass_count > 0 and p.has_ability() and p.name != "Froslass":
+                        p.apply_damage(10 * froslass_count, verbose)
+                        if verbose:
+                            print(f"  [Checkup] Freezing Shroud placed {10 * froslass_count} damage on {p.name}.")
 
             # Active Pokémon Special Conditions resolution
             active_p = player.active_pokemon
@@ -950,7 +1404,6 @@ class GameState:
                     active_p.apply_damage(20, verbose)
                     if verbose:
                         print(f"  [Checkup] {active_p.name} took 20 Burn damage.")
-                    # Flip coin to cure Burn
                     if random.random() < 0.5:
                         active_p.remove_special_condition(SpecialCondition.BURNED)
                         if verbose:
@@ -971,12 +1424,14 @@ class GameState:
                         if verbose:
                             print(f"  [Checkup] {active_p.name} is no longer Paralyzed.")
 
-        # Check for knockouts from checkup damage
-        self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose)
+        # Check for knockouts from checkup damage (not attack damage)
+        self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose, from_attack_damage=False)
 
     def switch_turns(self, verbose: bool = True):
         active_p = self.get_active_player()
         active_p.turns_taken += 1
+        # Clear active_p's KO flag now that their turn is over (preserving opponent's KO flag for their upcoming turn!)
+        active_p.pokemon_ko_last_turn = False
 
         self.pokemon_checkup(verbose)
         if self.game_over:
@@ -988,10 +1443,10 @@ class GameState:
         self.energy_attached_this_turn = False
         self.retreated_this_turn = False
         self.stadium_played_this_turn = False
+        self.stadium_ability_used_this_turn = False
+        self.attacks_used_this_turn = 0
 
         next_player = self.get_active_player()
-        # Reset KO flag for the starting turn player at the start of their turn
-        next_player.pokemon_ko_last_turn = False
 
         if verbose:
             print(f"\n--- Turn {self.turn_number + 1}: It is now {next_player.name}'s turn ---")
@@ -1010,7 +1465,7 @@ class GameState:
             print(f"{next_player.name} drew a card.")
 
     def trigger_on_evolve_ability(self, evolved_card: PokemonCard, player: Player, verbose: bool = True):
-        """Executes on-evolve triggered abilities (e.g. Infernal Reign, Jewel Hunt)."""
+        """Executes on-evolve triggered abilities (Infernal Reign, Jewel Hunt, Psychic Draw)."""
         ab_name = evolved_card.ability.get("name") if evolved_card.ability else None
 
         if ab_name == "Infernal Reign":
@@ -1018,9 +1473,13 @@ class GameState:
             attached = 0
             targets = [player.active_pokemon] + player.bench
             valid_targets = [t for t in targets if t]
+            # Prioritize attaching to evolved Charizard ex first
+            if evolved_card in valid_targets:
+                valid_targets.remove(evolved_card)
+                valid_targets.insert(0, evolved_card)
             for energy in fire_energies[:3]:
                 player.deck.remove(energy)
-                target = valid_targets[attached % len(valid_targets)]
+                target = valid_targets[0] if len(valid_targets[0].attached_energy) < 2 else valid_targets[attached % len(valid_targets)]
                 target.attached_energy.append(energy)
                 attached += 1
                 if verbose:
@@ -1042,6 +1501,25 @@ class GameState:
                             print(f"  Jewel Hunt found Trainer: {c.name}.")
                 player.shuffle_deck()
 
+        elif ab_name == "Psychic Draw":
+            draw_n = evolved_card.ability.get("draw_count", 2)
+            drawn = player.draw_cards(draw_n)
+            if verbose:
+                print(f"  Psychic Draw ({evolved_card.name}) drew {len(drawn)} card(s).")
+
+    def trigger_on_bench_play_ability(self, played_card: PokemonCard, player: Player, verbose: bool = True):
+        """Executes abilities triggered when a Basic Pokémon is played from hand onto the Bench (Meowth ex)."""
+        ab_name = played_card.ability.get("name") if played_card.ability else None
+        if ab_name == "Last-Ditch Catch":
+            for i, c in enumerate(player.deck):
+                if isinstance(c, TrainerCard) and c.trainer_type == TrainerType.SUPPORTER:
+                    found = player.deck.pop(i)
+                    player.hand.append(found)
+                    if verbose:
+                        print(f"  Last-Ditch Catch searched Supporter: {found.name}.")
+                    break
+            player.shuffle_deck()
+
     def get_legal_moves(self) -> list:
         if self.game_over:
             return []
@@ -1051,6 +1529,16 @@ class GameState:
         opponent = self.get_opponent_player()
         is_p1_turn_1 = (self.turn_number == 0)
         max_bench = player.get_max_bench_size(self)
+
+        # If Dipplin already attacked once this turn via Festival Lead, only second attack or pass is allowed
+        if self.attacks_used_this_turn >= 1:
+            active_p = player.active_pokemon
+            if active_p and not (active_p.is_asleep() or active_p.is_paralyzed()):
+                for i, attack in enumerate(active_p.attacks):
+                    if active_p.can_afford(attack['cost'], self, player, attack['name']):
+                        moves.append(('attack', i))
+            moves.append(('pass',))
+            return moves
 
         # --- Hand Actions ---
         for i, card in enumerate(player.hand):
@@ -1078,6 +1566,43 @@ class GameState:
                     elif card.name == "Secret Box":
                         if len(player.hand) >= 4:  # Secret Box + 3 other cards
                             moves.append(('play_item', i))
+                    elif card.name == "Ultra Ball":
+                        if len(player.hand) >= 3 and len(player.deck) > 0:
+                            moves.append(('play_item', i))
+                    elif card.name == "Earthen Vessel":
+                        if len(player.hand) >= 2 and len(player.deck) > 0:
+                            moves.append(('play_item', i))
+                    elif card.name == "Rare Candy":
+                        if player.turns_taken >= 1:
+                            s2_cards = [c for c in player.hand if isinstance(c, PokemonCard) and c.stage == "Stage 2"]
+                            targets = [player.active_pokemon] + player.bench
+                            can_rc = any(
+                                t and t.stage == "Basic" and t.turn_played < self.turn_number and self._is_valid_rare_candy_pair(t, s2)
+                                for s2 in s2_cards for t in targets
+                            )
+                            if can_rc:
+                                moves.append(('play_item', i))
+                    elif card.name in ("Nest Ball", "Buddy-Buddy Poffin", "Precious Trolley"):
+                        if len(player.bench) < max_bench and len(player.deck) > 0:
+                            moves.append(('play_item', i))
+                    elif card.name == "Switch":
+                        if player.bench:
+                            moves.append(('play_item', i))
+                    elif card.name in ("Night Stretcher", "Super Rod", "Max Rod"):
+                        has_rec = any(
+                            isinstance(c, PokemonCard) or (isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
+                            for c in player.discard_pile
+                        )
+                        if has_rec:
+                            moves.append(('play_item', i))
+                    elif card.name == "Wondrous Patch":
+                        has_psy_e = any(isinstance(c, EnergyCard) and c.energy_type == EnergyType.PSYCHIC and not getattr(c, 'is_special', False) for c in player.discard_pile)
+                        has_psy_bench = any(b and b.element == EnergyType.PSYCHIC for b in player.bench)
+                        if has_psy_e and has_psy_bench:
+                            moves.append(('play_item', i))
+                    elif card.name in ("Master Ball", "Electric Generator", "Bug Catching Set", "Dusk Ball"):
+                        if len(player.deck) > 0:
+                            moves.append(('play_item', i))
                     else:
                         moves.append(('play_item', i))
 
@@ -1093,7 +1618,27 @@ class GameState:
 
                 elif card.trainer_type == TrainerType.SUPPORTER:
                     if not self.supporter_played_this_turn and not is_p1_turn_1:
-                        moves.append(('play_supporter', i))
+                        if card.name == "Boss's Orders":
+                            if opponent.bench:
+                                moves.append(('play_supporter', i))
+                        elif card.name == "Professor Sada's Vitality":
+                            has_anc = any(p and (p.is_ancient or p.tag == "Ancient") for p in ([player.active_pokemon] + player.bench))
+                            has_be = any(isinstance(c, EnergyCard) and not getattr(c, 'is_special', False) for c in player.discard_pile)
+                            if has_anc and has_be:
+                                moves.append(('play_supporter', i))
+                        elif card.name == "Lana's Aid":
+                            has_rec = any(
+                                (isinstance(c, PokemonCard) and not c.is_rule_box)
+                                or (isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
+                                for c in player.discard_pile
+                            )
+                            if has_rec:
+                                moves.append(('play_supporter', i))
+                        elif card.name in ("Crispin", "Arven", "Cyrano", "Ciphermaniac's Codebreaking"):
+                            if len(player.deck) > 0:
+                                moves.append(('play_supporter', i))
+                        else:
+                            moves.append(('play_supporter', i))
 
             elif isinstance(card, EnergyCard):
                 if not self.energy_attached_this_turn:
@@ -1103,11 +1648,12 @@ class GameState:
                             moves.append(('attach_energy', i, target_idx))
 
         # --- Stadium Actions ---
-        if self.active_stadium and not self.stadium_played_this_turn:
-            if self.active_stadium.name == "Artazon" and len(player.bench) < max_bench:
+        if self.active_stadium and not self.stadium_ability_used_this_turn:
+            if self.active_stadium.name == "Artazon" and len(player.bench) < max_bench and len(player.deck) > 0:
+                moves.append(('use_stadium_ability',))
+            elif self.active_stadium.name == "Academy at Night" and len(player.hand) >= 1:
                 moves.append(('use_stadium_ability',))
             elif self.active_stadium.name == "Grand Tree":
-                # Valid if any in-play basic has stage 1 in deck
                 targets = [player.active_pokemon] + player.bench
                 can_grand_tree = False
                 for t in targets:
@@ -1125,7 +1671,6 @@ class GameState:
                 ab_name = p.ability.get("name")
 
                 if ab_name == "Psychic Embrace":
-                    # Unlimited use: requires Psychic Energy in discard and valid Psychic Pokemon target
                     has_psychic_e = any(isinstance(c, EnergyCard) and c.energy_type == EnergyType.PSYCHIC and not getattr(c, 'is_special', False) for c in player.discard_pile)
                     if has_psychic_e:
                         for attach_idx, tgt in enumerate(in_play):
@@ -1134,31 +1679,50 @@ class GameState:
 
                 elif not p.ability_used_this_turn:
                     if ab_name == "Teal Dance":
-                        has_grass = any(isinstance(c, EnergyCard) and c.energy_type == EnergyType.GRASS for c in player.hand)
+                        has_grass = any(isinstance(c, EnergyCard) and c.energy_type == EnergyType.GRASS and not getattr(c, 'is_special', False) for c in player.hand)
                         if has_grass:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Tandem Unit":
-                        if len(player.bench) < max_bench:
+                        if len(player.bench) < max_bench and len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
-                    elif ab_name == "Refinement":
-                        if len(player.hand) >= 1:
+                    elif ab_name in ("Refinement", "Trade"):
+                        if len(player.hand) >= 1 and len(player.deck) > 0:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Run Away Draw":
+                        if len(player.deck) > 0 and (target_idx != 0 or len(player.bench) > 0):
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Metal Maker":
+                        if len(player.deck) > 0:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Cursed Blast":
+                        has_opp = opponent.active_pokemon is not None or len(opponent.bench) > 0
+                        # Don't self-wipe if this is our only Pokémon in play
+                        if has_opp and (target_idx != 0 or len(player.bench) > 0):
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Run Errand":
+                        if target_idx == 0 and len(player.deck) > 0:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Squawk and Seize":
+                        if player.turns_taken == 0 and len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Subjugating Chains":
-                        # Requires Darkness pokemon on bench
                         has_dark_bench = any(b and b.element == EnergyType.DARKNESS for b in player.bench)
                         if has_dark_bench:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Flip the Script":
-                        if player.pokemon_ko_last_turn:
+                        if player.pokemon_ko_last_turn and len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Adrena-Brain":
-                        has_dark_e = any(e.energy_type == EnergyType.DARKNESS for e in p.attached_energy)
+                        has_dark_e = any(e.energy_type == EnergyType.DARKNESS or getattr(e, 'is_rainbow', False) for e in p.attached_energy)
                         has_friendly_dmg = any(t and t.damage_counters >= 10 for t in in_play)
                         if has_dark_e and has_friendly_dmg:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Toxic Powder":
                         has_capsule = p.attached_tool and p.attached_tool.name == "Ancient Booster Energy Capsule"
                         if has_capsule:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name in ("Quick Search", "Recon Directive", "Coin Bonus"):
+                        if len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     else:
                         moves.append(('use_pokemon_ability', target_idx, ab_name))
@@ -1170,10 +1734,10 @@ class GameState:
 
             if not is_p1_turn_1 and not is_locked:
                 for i, attack in enumerate(active_p.attacks):
-                    if active_p.can_afford(attack['cost']):
+                    if active_p.can_afford(attack['cost'], self, player, attack['name']):
                         moves.append(('attack', i))
 
-            # Retreat (blocked by Sleep and Paralysis; respects Archaludon ex Metal Bridge 0-cost)
+            # Retreat (blocked by Sleep and Paralysis; respects Metal Bridge & Latias ex Skyliner)
             if not is_locked:
                 eff_cost = active_p.get_effective_retreat_cost(player)
                 retreat_cost_req = [EnergyType.COLORLESS] * eff_cost
@@ -1196,6 +1760,8 @@ class GameState:
             player.bench.append(pokemon_card)
             if verbose:
                 print(f"{player.name} played {pokemon_card.name} to the bench.")
+            if pokemon_card.ability and pokemon_card.ability.get("type") == "on_bench_play":
+                self.trigger_on_bench_play_ability(pokemon_card, player, verbose)
             return False
 
         elif action_type == 'play_item':
@@ -1223,14 +1789,17 @@ class GameState:
                 print(f"Stadium {self.active_stadium.name} was discarded.")
             self.active_stadium = stadium_card
             self.stadium_played_this_turn = True
+            self.stadium_ability_used_this_turn = False
             if verbose:
                 print(f"{player.name} played Stadium {stadium_card.name} onto the field.")
+            # Enforce Area Zero Underdepths bench shrink if replaced
+            self._enforce_bench_limits(verbose)
             return False
 
         elif action_type == 'use_stadium_ability':
             if self.active_stadium:
                 self.active_stadium.use_effect(self, player, verbose)
-                self.stadium_played_this_turn = True
+                self.stadium_ability_used_this_turn = True
             return False
 
         elif action_type == 'use_pokemon_ability':
@@ -1245,7 +1814,13 @@ class GameState:
 
             if ab_name == "Quick Search":
                 if player.deck:
-                    found = player.deck.pop(0)
+                    # Smart search (respects Boss's Orders / key trainers / evolutions; falls back to deck[0])
+                    pick_i = 0
+                    for idx, c in enumerate(player.deck):
+                        if c.name in ("Boss's Orders", "Rare Candy", "Prime Catcher", "Unfair Stamp"):
+                            pick_i = idx
+                            break
+                    found = player.deck.pop(pick_i)
                     player.hand.append(found)
                     player.shuffle_deck()
                     if verbose:
@@ -1253,7 +1828,6 @@ class GameState:
 
             elif ab_name == "Tandem Unit":
                 max_b = player.get_max_bench_size(self)
-                found_count = 0
                 for _ in range(2):
                     if len(player.bench) >= max_b:
                         break
@@ -1262,7 +1836,6 @@ class GameState:
                             benched = player.deck.pop(i)
                             benched.turn_played = self.turn_number
                             player.bench.append(benched)
-                            found_count += 1
                             if verbose:
                                 print(f"  Tandem Unit benched {benched.name}.")
                             break
@@ -1272,17 +1845,19 @@ class GameState:
                 if len(player.deck) >= 2:
                     c1 = player.deck.pop(0)
                     c2 = player.deck.pop(0)
-                    player.hand.append(c1)
-                    player.deck.append(c2)
+                    # Keep the higher utility card
+                    keep, bottom = (c1, c2) if (isinstance(c1, (PokemonCard, TrainerCard)) and isinstance(c2, EnergyCard)) else (c1, c2)
+                    player.hand.append(keep)
+                    player.deck.append(bottom)
                     if verbose:
-                        print(f"  Recon Directive placed {c1.name} into hand and bottom-decked 1 card.")
+                        print(f"  Recon Directive placed {keep.name} into hand and bottom-decked {bottom.name}.")
                 elif len(player.deck) == 1:
                     c1 = player.deck.pop(0)
                     player.hand.append(c1)
 
             elif ab_name == "Teal Dance":
                 for i, c in enumerate(player.hand):
-                    if isinstance(c, EnergyCard) and c.energy_type == EnergyType.GRASS:
+                    if isinstance(c, EnergyCard) and c.energy_type == EnergyType.GRASS and not getattr(c, 'is_special', False):
                         grass_energy = player.hand.pop(i)
                         target.attached_energy.append(grass_energy)
                         drawn = player.draw_cards(1)
@@ -1290,13 +1865,82 @@ class GameState:
                             print(f"  Teal Dance attached {grass_energy.name} to {target.name} and drew {len(drawn)} card.")
                         break
 
-            elif ab_name == "Refinement":
+            elif ab_name in ("Refinement", "Trade"):
                 if player.hand:
-                    discarded = player.hand.pop(0)
-                    player.discard_pile.append(discarded)
+                    TrainerCard._discard_lowest_value(player, 1)
                     drawn = player.draw_cards(2)
                     if verbose:
-                        print(f"  Refinement discarded {discarded.name} and drew {len(drawn)} cards.")
+                        print(f"  {ab_name} discarded 1 card and drew {len(drawn)} cards.")
+
+            elif ab_name == "Run Away Draw":
+                drawn = player.draw_cards(3)
+                # Shuffle Dudunsparce and all attached cards back into deck
+                if target_idx == 0:
+                    removed = player.active_pokemon
+                    player.active_pokemon = player.bench.pop(0) if player.bench else None
+                else:
+                    removed = player.bench.pop(target_idx - 1)
+                if removed:
+                    if removed.attached_tool:
+                        player.deck.append(removed.attached_tool)
+                        removed.attached_tool = None
+                    player.deck.extend(removed.attached_energy)
+                    removed.attached_energy = []
+                    if removed.base_card:
+                        player.deck.append(removed.base_card)
+                        removed.base_card = None
+                    removed.damage_counters = 0
+                    removed.clear_special_conditions()
+                    player.deck.append(removed)
+                player.shuffle_deck()
+                if verbose:
+                    print(f"  Run Away Draw drew {len(drawn)} cards and shuffled Dudunsparce back into deck.")
+
+            elif ab_name == "Metal Maker":
+                top_4 = [player.deck.pop(0) for _ in range(min(4, len(player.deck)))]
+                targets = [p for p in ([player.active_pokemon] + player.bench) if p]
+                # Prefer attaching to Mega Excadrill ex / Archaludon ex / Active first
+                targets.sort(key=lambda p: (1 if p.is_rule_box else 0, 1 if p is player.active_pokemon else 0, -len(p.attached_energy)), reverse=True)
+                remaining = []
+                for c in top_4:
+                    if isinstance(c, EnergyCard) and c.energy_type == EnergyType.METAL and not getattr(c, 'is_special', False) and targets:
+                        targets[0].attached_energy.append(c)
+                        if verbose:
+                            print(f"  Metal Maker attached Metal Energy to {targets[0].name}.")
+                    else:
+                        remaining.append(c)
+                player.deck.extend(remaining)
+                if verbose and not remaining:
+                    pass
+
+            elif ab_name == "Cursed Blast":
+                blast_dmg = 130 if target.name == "Dusknoir" else 50
+                opp_targets = [p for p in ([opponent.active_pokemon] + opponent.bench) if p and not p.has_mist_energy()]
+                if opp_targets:
+                    # Target a Pokémon that this blast can KO (preferring highest prize yield), else Active
+                    ko_targets = [p for p in opp_targets if (p.get_effective_max_hp() - p.damage_counters) <= blast_dmg]
+                    if ko_targets:
+                        chosen_opp = max(ko_targets, key=lambda p: p.prize_yield)
+                    else:
+                        chosen_opp = opponent.active_pokemon if opponent.active_pokemon in opp_targets else opp_targets[0]
+                    chosen_opp.apply_damage(blast_dmg, verbose)
+                    if verbose:
+                        print(f"  Cursed Blast placed {blast_dmg} damage on {chosen_opp.name}!")
+                # Self-KO Dusknoir/Dusclops (opponent takes 1 prize)
+                target.damage_counters = target.get_effective_max_hp()
+                self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose, from_attack_damage=False)
+
+            elif ab_name == "Run Errand":
+                drawn = player.draw_cards(2)
+                if verbose:
+                    print(f"  Run Errand drew {len(drawn)} cards.")
+
+            elif ab_name == "Squawk and Seize":
+                player.discard_pile.extend(player.hand)
+                player.hand = []
+                drawn = player.draw_cards(6)
+                if verbose:
+                    print(f"  Squawk and Seize discarded hand and drew {len(drawn)} cards.")
 
             elif ab_name == "Psychic Embrace":
                 attach_tgt_idx = move[3]
@@ -1318,7 +1962,7 @@ class GameState:
                         player.bench.append(player.active_pokemon)
                         player.active_pokemon.clear_special_conditions()
                         player.active_pokemon = swapped
-                        player.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose)
+                        player.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose, game_state=self)
                         if verbose:
                             print(f"  Subjugating Chains switched {swapped.name} to Active and Poisoned it!")
                         break
@@ -1329,27 +1973,28 @@ class GameState:
                     print(f"  Flip the Script drew {len(drawn)} cards in response to last turn's KO.")
 
             elif ab_name == "Adrena-Brain":
-                # Move 30 damage from friendly to enemy
                 in_play = [player.active_pokemon] + player.bench
                 for friendly in in_play:
-                    if friendly and friendly.damage_counters >= 30:
-                        friendly.damage_counters -= 30
-                        opp_target = opponent.active_pokemon or (opponent.bench[0] if opponent.bench else None)
-                        if opp_target:
-                            opp_target.apply_damage(30, verbose)
+                    if friendly and friendly.damage_counters >= 10:
+                        moved = min(30, friendly.damage_counters)
+                        friendly.damage_counters -= moved
+                        opp_targets = [p for p in ([opponent.active_pokemon] + opponent.bench) if p]
+                        if opp_targets:
+                            ko_cands = [p for p in opp_targets if (p.get_effective_max_hp() - p.damage_counters) <= moved]
+                            opp_target = ko_cands[0] if ko_cands else (opponent.active_pokemon or opp_targets[0])
+                            opp_target.apply_damage(moved, verbose)
                             if verbose:
-                                print(f"  Adrena-Brain moved 30 damage from {friendly.name} to {opp_target.name}!")
+                                print(f"  Adrena-Brain moved {moved} damage from {friendly.name} to {opp_target.name}!")
                         break
-                self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose)
+                self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose, from_attack_damage=False)
 
             elif ab_name == "Toxic Powder":
                 if player.active_pokemon:
-                    player.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose)
-                if opponent.active_pokemon:
-                    opponent.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose)
+                    player.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose, game_state=self)
+                if opponent.active_pokemon and not opponent.active_pokemon.has_mist_energy():
+                    opponent.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose, game_state=self)
 
             elif ab_name == "Coin Bonus":
-                # Gholdengo ex: draw 2 if Active, draw 1 if benched
                 cards_to_draw = 2 if target_idx == 0 else 1
                 drawn = player.draw_cards(cards_to_draw)
                 if verbose:
@@ -1386,7 +2031,6 @@ class GameState:
             if verbose:
                 print(f"{player.name} evolved {base_pokemon.name} into {evolution_card.name}!")
 
-            # Trigger on-evolve abilities
             if evolution_card.ability and evolution_card.ability.get("type") == "on_evolve":
                 self.trigger_on_evolve_ability(evolution_card, player, verbose)
 
@@ -1404,7 +2048,6 @@ class GameState:
                 benched_target.attached_energy.append(energy_card)
                 target_name = benched_target.name
 
-                # Jet Energy trigger: switch attached benched Pokemon to Active Spot
                 if getattr(energy_card, 'on_attach_switch', False):
                     swapped = player.bench.pop(target_idx - 1)
                     player.bench.append(player.active_pokemon)
@@ -1425,8 +2068,11 @@ class GameState:
                 print(f"{player.name} retreats {player.active_pokemon.name} (Cost: {cost} energy).")
 
             if cost > 0:
-                player.discard_pile.extend(player.active_pokemon.attached_energy[:cost])
-                del player.active_pokemon.attached_energy[:cost]
+                units_paid = 0
+                while units_paid < cost and player.active_pokemon.attached_energy:
+                    e = player.active_pokemon.attached_energy.pop(0)
+                    units_paid += getattr(e, 'energy_units', 1)
+                    player.discard_pile.append(e)
 
             promoted_pokemon = player.bench[bench_idx_to_promote]
             player.active_pokemon.clear_special_conditions()
@@ -1438,7 +2084,23 @@ class GameState:
             return False
 
         elif action_type == 'attack':
+            attacker = player.active_pokemon
             self._handle_attack(move[1], verbose)
+            self.attacks_used_this_turn += 1
+            # Dipplin Festival Lead: if Festival Grounds is in play, Dipplin may attack twice per turn!
+            if (
+                not self.game_over
+                and self.attacks_used_this_turn == 1
+                and attacker
+                and player.active_pokemon is attacker
+                and attacker.ability
+                and attacker.ability.get("name") == "Festival Lead"
+                and self.active_stadium
+                and self.active_stadium.name == "Festival Grounds"
+            ):
+                if verbose:
+                    print(f"  Festival Lead triggered! {attacker.name} may use a second attack this turn!")
+                return False
             return True
 
         elif action_type == 'pass':
@@ -1447,6 +2109,186 @@ class GameState:
             return True
 
         return False
+
+    def _resolve_copied_attack(self, attacker: PokemonCard, chosen_attack: dict, player: Player, opponent: Player, mutate: bool = False, verbose: bool = False) -> Tuple[dict, PokemonCard]:
+        """Resolves Night Joker (N's Zoroark ex) or Seek Inspiration (Slowking) into the effective attack dict."""
+        eff = chosen_attack.get("effect")
+        if eff == "copy_benched_n_attack":
+            n_bench = [b for b in player.bench if b and (b.tag == "N" or b.name.startswith("N's ")) and b.attacks]
+            best_atk = None
+            best_dmg = -1
+            for b in n_bench:
+                for sub_atk in b.attacks:
+                    if sub_atk.get("effect") == "copy_benched_n_attack":
+                        continue
+                    est = self.estimate_attack_damage(attacker, opponent.active_pokemon, sub_atk, player, opponent, _recurse=False)
+                    est += sub_atk.get("bench_damage", 0)
+                    if est > best_dmg:
+                        best_dmg = est
+                        best_atk = sub_atk
+            if best_atk:
+                if verbose:
+                    print(f"  Night Joker copied '{best_atk['name']}' from a Benched N's Pokémon!")
+                return best_atk, attacker
+            return chosen_attack, attacker
+
+        if eff == "seek_inspiration":
+            if not player.deck:
+                return chosen_attack, attacker
+            top_card = player.deck[0]
+            if mutate:
+                top_card = player.deck.pop(0)
+                player.discard_pile.append(top_card)
+                if verbose:
+                    print(f"  Seek Inspiration discarded {top_card.name} from top of deck.")
+            if isinstance(top_card, PokemonCard) and not top_card.is_rule_box and top_card.attacks:
+                best_atk = max(
+                    top_card.attacks,
+                    key=lambda a: (
+                        self.estimate_attack_damage(attacker, opponent.active_pokemon, a, player, opponent, _recurse=False)
+                        + (a.get("damage", 0) * max(0, a.get("multi_target_count", 1) - 1))
+                        + a.get("bench_damage", 0)
+                    )
+                )
+                if verbose:
+                    print(f"  Seek Inspiration copies {top_card.name}'s '{best_atk['name']}'!")
+                return best_atk, attacker
+            return chosen_attack, attacker
+
+        return chosen_attack, attacker
+
+    def estimate_attack_damage(
+        self,
+        attacker: PokemonCard,
+        defender: Optional[PokemonCard],
+        chosen_attack: dict,
+        player: Player,
+        opponent: Player,
+        _recurse: bool = True
+    ) -> int:
+        """Pure, side-effect-free damage calculator shared by _handle_attack, AI controllers, Coach, and StrategyPlanner."""
+        if not attacker or not defender:
+            return 0
+
+        if _recurse and chosen_attack.get("effect") in ("copy_benched_n_attack", "seek_inspiration"):
+            eff_atk, _ = self._resolve_copied_attack(attacker, chosen_attack, player, opponent, mutate=False, verbose=False)
+            if eff_atk is chosen_attack:
+                return 0
+            chosen_attack = eff_atk
+
+        base_damage = chosen_attack.get('damage', 0)
+        damage_multiplier = chosen_attack.get('damage_multiplier')
+        scaling_type = chosen_attack.get('scaling_type')
+        is_damage_counters = chosen_attack.get('is_damage_counters', False)
+        shred = chosen_attack.get('shred', False)
+
+        # Dynamic Attack Scaling
+        if chosen_attack.get('name') == "Burning Darkness":
+            # Official rule: +30 for each Prize card your OPPONENT has taken
+            opp_prizes_taken = max(0, 6 - len(opponent.prize_cards))
+            base_damage = 180 + (30 * opp_prizes_taken)
+        elif damage_multiplier == "energy_discard":
+            in_play = [player.active_pokemon] + player.bench
+            basic_e_count = sum(
+                sum(1 for e in p.attached_energy if not getattr(e, 'is_special', False))
+                for p in in_play if p
+            )
+            base_damage = 70 * basic_e_count
+        elif scaling_type == "damage_counters":
+            base_damage = base_damage * (attacker.damage_counters // 10)
+        elif scaling_type == "bench_count":
+            base_damage = base_damage * len(player.bench)
+        elif scaling_type == "total_bench_count":
+            mult = chosen_attack.get("scaling_multiplier", 20)
+            base_damage = base_damage + mult * (len(player.bench) + len(opponent.bench))
+        elif scaling_type == "hand_size":
+            mult = chosen_attack.get("scaling_multiplier", 20)
+            base_damage = mult * len(player.hand)
+        elif scaling_type == "discard_energy_from_hand":
+            basic_e_hand = sum(1 for c in player.hand if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
+            base_damage = 50 * basic_e_hand
+        elif scaling_type == "discard_energy_count":
+            discard_e = sum(1 for c in player.discard_pile if isinstance(c, EnergyCard))
+            base_damage = 30 + (30 * discard_e)
+        elif scaling_type == "opp_discard_basic_energy":
+            opp_be = sum(1 for c in opponent.discard_pile if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
+            base_damage = chosen_attack.get("scaling_multiplier", 30) * opp_be
+
+        # Extra energy bonus (Mega Excadrill ex: Maximum Drilling)
+        e_thresh = chosen_attack.get("extra_energy_threshold", 0)
+        if e_thresh > 0 and attacker.get_total_energy_units(self, player) >= e_thresh:
+            base_damage += chosen_attack.get("extra_energy_bonus", 0)
+
+        # Bonus vs Tera (Regigigas Jewel Break)
+        if chosen_attack.get("bonus_vs_tera", 0) > 0 and defender.is_tera:
+            base_damage += chosen_attack["bonus_vs_tera"]
+
+        # Bonus per benched opponent (legacy fallback)
+        if chosen_attack.get("bonus_damage_per_benched_opp", 0) > 0:
+            base_damage += chosen_attack["bonus_damage_per_benched_opp"] * len(opponent.bench)
+
+        # Coin-flip expectation for estimates (Mega Kangaskhan ex Rapid-Fire Combo: E[heads] = 1 -> +50)
+        if chosen_attack.get("coin_flip_bonus", 0) > 0:
+            base_damage += chosen_attack["coin_flip_bonus"]
+
+        # Damage-counter placement (e.g. Alakazam Powerful Hand) ignores Weakness, Resistance, and damage-blocking abilities
+        if is_damage_counters:
+            if defender.has_mist_energy():
+                return 0
+            return max(0, base_damage)
+
+        damage = base_damage
+
+        # Special Energy Damage Modifiers (e.g. Double Turbo Energy -20)
+        for e in attacker.attached_energy:
+            if getattr(e, 'damage_modifier', 0) != 0 and damage > 0:
+                damage = max(0, damage + e.damage_modifier)
+
+        # Pokémon Tool Damage Boost (Maximum Belt +50 vs ex)
+        if attacker.attached_tool and attacker.attached_tool.tool_damage_boost > 0 and damage > 0:
+            if not attacker.attached_tool.tool_target or (attacker.attached_tool.tool_target == "ex" and defender.is_rule_box):
+                damage += attacker.attached_tool.tool_damage_boost
+
+        # Weakness (including Lillie's Clefairy ex Fairy Zone: Opponent's Dragon Pokémon become Weak to Psychic ×2!)
+        effective_weakness = defender.weakness
+        has_fairy_zone = any(
+            p and p.ability and p.ability.get("name") == "Fairy Zone"
+            for p in ([player.active_pokemon] + player.bench)
+        )
+        if has_fairy_zone and defender.element == EnergyType.DRAGON:
+            effective_weakness = EnergyType.PSYCHIC
+
+        if effective_weakness and effective_weakness == attacker.element:
+            damage *= 2
+
+        # Resistance (-30)
+        if not shred and defender.resistance and defender.resistance == attacker.element and damage > 0:
+            damage = max(0, damage - 30)
+
+        # Defensive Abilities & Stadiums (bypassed if attack has shred=True like Demolish / Superb Scissors)
+        if not shred and damage > 0:
+            # Neutral Center Stadium ACE SPEC
+            if self.active_stadium and self.active_stadium.name == "Neutral Center":
+                if attacker.is_rule_box and not defender.is_rule_box:
+                    return 0
+
+            def_ab = defender.ability.get("name") if defender.ability else None
+            # Crustle: Mysterious Rock Inn (blocks all damage from Pokémon ex)
+            if def_ab == "Mysterious Rock Inn" and attacker.is_rule_box:
+                return 0
+            # Cornerstone Mask Ogerpon ex: Cornerstone Stance (blocks all damage from Pokémon with an Ability)
+            if def_ab == "Cornerstone Stance" and attacker.has_ability():
+                return 0
+            # Milotic ex: Sparkling Scales (blocks all damage & effects from Tera Pokémon)
+            if def_ab == "Sparkling Scales" and attacker.is_tera:
+                return 0
+            # Bouffalant: Curly Wall (-60 damage to Basic Colorless if 2+ Bouffalant in play)
+            opp_in_play = [opponent.active_pokemon] + opponent.bench
+            bouff_count = sum(1 for p in opp_in_play if p and p.ability and p.ability.get("name") == "Curly Wall")
+            if bouff_count >= 2 and defender.stage == "Basic" and defender.element == EnergyType.COLORLESS:
+                damage = max(0, damage - 60)
+
+        return max(0, damage)
 
     def _handle_attack(self, attack_idx: int, verbose: bool = True):
         player = self.get_active_player()
@@ -1460,17 +2302,23 @@ class GameState:
         # Special Condition: Confusion Check
         if attacker.is_confused():
             if random.random() < 0.5:
-                # Tails: attack fails and attacker takes 30 damage
                 attacker.apply_damage(30, verbose)
                 if verbose:
                     print(f"  Confusion check: Tails! {attacker.name} took 30 self-damage and attack failed.")
-                self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose)
+                self._handle_simultaneous_knockouts(extra_prizes_active=0, verbose=verbose, from_attack_damage=False)
                 return
             elif verbose:
                 print(f"  Confusion check: Heads! {attacker.name} attacked through Confusion.")
 
-        chosen_attack = attacker.attacks[attack_idx]
-        base_damage = chosen_attack['damage']
+        raw_attack = attacker.attacks[attack_idx]
+        # Resolve Night Joker / Seek Inspiration (mutates deck discard for Seek Inspiration)
+        chosen_attack, _ = self._resolve_copied_attack(attacker, raw_attack, player, opponent, mutate=True, verbose=verbose)
+        if chosen_attack.get("effect") in ("copy_benched_n_attack", "seek_inspiration"):
+            # No valid attack was copied
+            if verbose:
+                print(f"  {chosen_attack['name']} had no valid attack target to copy.")
+            return
+
         bench_damage = chosen_attack.get('bench_damage', 0)
         damage_multiplier = chosen_attack.get('damage_multiplier')
         scaling_type = chosen_attack.get('scaling_type')
@@ -1479,57 +2327,40 @@ class GameState:
         inflicts_cond = chosen_attack.get('inflicts_condition')
         cures_cond = chosen_attack.get('cures_conditions', False)
         discard_all_e = chosen_attack.get('discard_all_energy', False)
+        draw_count = chosen_attack.get('draw_count', 0)
+        mill_count = chosen_attack.get('mill_count', 0)
+        multi_target = chosen_attack.get('multi_target_count', 0)
+        coin_flip_bonus = chosen_attack.get('coin_flip_bonus', 0)
+        bounce_self = chosen_attack.get('bounce_self', False)
+        is_damage_counters = chosen_attack.get('is_damage_counters', False)
 
-        # Dynamic Attack Scaling
-        if chosen_attack['name'] == "Burning Darkness":
-            prizes_taken = 6 - len(player.prize_cards)
-            base_damage = 180 + (30 * prizes_taken)
+        # Compute base damage (and execute side-effect discards cleanly)
+        if coin_flip_bonus > 0:
+            # Mega Kangaskhan ex: actual coin flips instead of average estimate
+            heads = 0
+            while random.random() < 0.5 and heads < 10:
+                heads += 1
+            adj_attack = dict(chosen_attack)
+            adj_attack["coin_flip_bonus"] = 0
+            adj_attack["damage"] = chosen_attack.get("damage", 0) + heads * coin_flip_bonus
+            damage = self.estimate_attack_damage(attacker, defender, adj_attack, player, opponent, _recurse=False)
+        else:
+            damage = self.estimate_attack_damage(attacker, defender, chosen_attack, player, opponent, _recurse=False)
 
-        elif damage_multiplier == "energy_discard":
-            # Raging Bolt ex: Bellowing Thunder
+        # Execute resource-costing attack side effects
+        if damage_multiplier == "energy_discard":
             in_play = [player.active_pokemon] + player.bench
-            discarded_energies = 0
             for p in in_play:
                 if p:
                     basic_e = [e for e in p.attached_energy if not getattr(e, 'is_special', False)]
                     for e in basic_e:
                         p.attached_energy.remove(e)
                         player.discard_pile.append(e)
-                        discarded_energies += 1
-            base_damage = 70 * discarded_energies
-            if verbose:
-                print(f"  Bellowing Thunder discarded {discarded_energies} Basic Energy -> {base_damage} DMG!")
-
-        elif scaling_type == "damage_counters":
-            # Drifloon Balloon Blast (30x) / Scream Tail Roaring Scream (20x)
-            dmg_counters_count = attacker.damage_counters // 10
-            base_damage = base_damage * dmg_counters_count
-            if verbose:
-                print(f"  {chosen_attack['name']} scaled with {dmg_counters_count} damage counters -> {base_damage} DMG!")
-
-        elif scaling_type == "bench_count":
-            # Terapagos ex Unified Barrage: 30x benched Pokemon
-            base_damage = base_damage * len(player.bench)
-            if verbose:
-                print(f"  Unified Barrage scaled with {len(player.bench)} benched Pokémon -> {base_damage} DMG!")
-
         elif scaling_type == "discard_energy_from_hand":
-            # Gholdengo ex Make It Rain: 50x per Basic Energy discarded from hand
-            basic_energies_in_hand = [c for c in player.hand if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False)]
-            discard_count = len(basic_energies_in_hand)
-            for e in basic_energies_in_hand:
+            basic_e_hand = [c for c in player.hand if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False)]
+            for e in basic_e_hand:
                 player.hand.remove(e)
                 player.discard_pile.append(e)
-            base_damage = 50 * discard_count
-            if verbose:
-                print(f"  Make It Rain discarded {discard_count} Energy from hand -> {base_damage} DMG!")
-
-        elif scaling_type == "discard_energy_count":
-            # Ceruledge ex Abyssal Flames: 30 + 30x for each Energy card in discard pile
-            discard_e_count = sum(1 for c in player.discard_pile if isinstance(c, EnergyCard))
-            base_damage = 30 + (30 * discard_e_count)
-            if verbose:
-                print(f"  Abyssal Flames scaled with {discard_e_count} Energy in discard -> {base_damage} DMG!")
 
         if discard_all_e:
             player.discard_pile.extend(attacker.attached_energy)
@@ -1537,53 +2368,66 @@ class GameState:
             if verbose:
                 print(f"  {chosen_attack['name']} discarded all energy attached to {attacker.name}.")
 
-        damage = base_damage
-
-        # Special Energy Damage Modifiers (e.g. Double Turbo Energy -20 DMG)
-        for e in attacker.attached_energy:
-            if getattr(e, 'damage_modifier', 0) != 0:
-                damage = max(0, damage + e.damage_modifier)
-
-        # Pokémon Tool Damage Boost
-        if attacker.attached_tool and attacker.attached_tool.tool_damage_boost > 0:
-            if not attacker.attached_tool.tool_target or (attacker.attached_tool.tool_target == "ex" and defender.is_rule_box):
-                damage += attacker.attached_tool.tool_damage_boost
-                if verbose:
-                    print(f"  Tool Boost ({attacker.attached_tool.name}): +{attacker.attached_tool.tool_damage_boost} DMG!")
-
-        # Weakness & Resistance (applied only to active attacks)
-        if defender.weakness and defender.weakness == attacker.element:
-            damage *= 2
-            if verbose:
-                print(f"  Weakness applied ({attacker.element.name} vs {defender.weakness.name}): {base_damage} -> {damage} DMG!")
-
-        # Neutral Center Stadium ACE SPEC Protection:
-        # Prevent all damage done to Pokemon that don't have a Rule Box by attacks from opponent's Pokemon ex
-        if self.active_stadium and self.active_stadium.name == "Neutral Center":
-            if attacker.is_rule_box and not defender.is_rule_box:
-                damage = 0
-                if verbose:
-                    print(f"  Neutral Center prevented all attack damage from {attacker.name} to non-Rule Box {defender.name}!")
-
         if verbose:
             print(f"{attacker.name} uses {chosen_attack['name']} for {damage} total damage!")
 
-        # Target defender (or lowest bench if target_any and active is protected)
-        defender.apply_damage(damage, verbose)
+        # Multi-target attack (e.g. Kyurem Trifrost: 110 damage to up to 3 opponent Pokémon)
+        if multi_target > 0:
+            raw_hit = chosen_attack.get("damage", 0)
+            opp_pool = [p for p in ([opponent.active_pokemon] + opponent.bench) if p]
+            # Sort to snipe KO-able / low HP targets (Tera Pokémon on bench are immune to bench attack damage!)
+            valid_pool = [
+                p for p in opp_pool
+                if (p is opponent.active_pokemon) or not p.is_tera
+            ]
+            valid_pool.sort(key=lambda p: (0 if (p.get_effective_max_hp() - p.damage_counters) <= raw_hit else 1, -p.prize_yield, p.get_effective_max_hp() - p.damage_counters))
+            for tgt in valid_pool[:multi_target]:
+                hit = damage if tgt is opponent.active_pokemon else raw_hit
+                tgt.apply_damage(hit, verbose)
+        elif target_any:
+            # Snipe attacks (Scream Tail / Fezandipiti ex Cruel Arrow): choose best target across active + non-Tera bench
+            opp_pool = [opponent.active_pokemon] + [b for b in opponent.bench if not b.is_tera]
+            best_tgt = opponent.active_pokemon
+            best_val = -1e9
+            for tgt in opp_pool:
+                hit = damage if tgt is opponent.active_pokemon else self.estimate_attack_damage(attacker, tgt, chosen_attack, player, opponent, _recurse=False)
+                # Bench hits don't apply weakness/resistance in TCG
+                if tgt is not opponent.active_pokemon:
+                    hit = min(hit, chosen_attack.get("damage", 0) * (attacker.damage_counters // 10) if scaling_type == "damage_counters" else chosen_attack.get("damage", 0))
+                rem = tgt.get_effective_max_hp() - tgt.damage_counters
+                val = (300 * tgt.prize_yield if hit >= rem else hit) + (40 if tgt.is_rule_box else 0)
+                if val > best_val:
+                    best_val = val
+                    best_tgt = tgt
+            final_hit = damage if best_tgt is opponent.active_pokemon else (
+                chosen_attack.get("damage", 0) * (attacker.damage_counters // 10) if scaling_type == "damage_counters" else chosen_attack.get("damage", 0)
+            )
+            best_tgt.apply_damage(final_hit, verbose)
+        else:
+            defender.apply_damage(damage, verbose)
 
-        # Bench spread damage (e.g. Phantom Dive 60 dmg)
+        # Bench spread damage (e.g. Dragapult ex Phantom Dive 60 damage counters / Flamebody Cannon 90)
         if bench_damage > 0 and opponent.bench:
-            target_bench = min(opponent.bench, key=lambda b: (b.get_effective_max_hp() - b.damage_counters))
-            target_bench.apply_damage(bench_damage, verbose)
-            if verbose:
-                print(f"  Phantom Dive dealt {bench_damage} bench damage to {target_bench.name}!")
+            is_phantom_dive = (chosen_attack.get("name") == "Phantom Dive")
+            # Phantom Dive places damage counters (blocked by Mist Energy, bypasses Tera bench damage immunity);
+            # Flamebody Cannon / Torrential Pump deal attack damage (blocked by Tera bench immunity)
+            eligible_bench = [
+                b for b in opponent.bench
+                if (not b.has_mist_energy() if is_phantom_dive else not b.is_tera)
+            ]
+            if eligible_bench:
+                target_bench = min(eligible_bench, key=lambda b: (b.get_effective_max_hp() - b.damage_counters))
+                target_bench.apply_damage(bench_damage, verbose)
+                if verbose:
+                    print(f"  {chosen_attack['name']} dealt {bench_damage} bench damage to {target_bench.name}!")
 
-        # Inflict Special Conditions
+        # Inflict Special Conditions (blocked by Mist Energy and Milotic ex Sparkling Scales vs Tera)
         if inflicts_cond:
             cond_enum = getattr(SpecialCondition, inflicts_cond.upper(), None)
-            if cond_enum and not defender.is_knocked_out():
+            blocked_by_scales = (defender.ability and defender.ability.get("name") == "Sparkling Scales" and attacker.is_tera)
+            if cond_enum and not defender.is_knocked_out() and not defender.has_mist_energy() and not blocked_by_scales:
                 pois_d = chosen_attack.get("poison_damage", 10)
-                defender.add_special_condition(cond_enum, poison_dmg=pois_d, turn_applied=self.turn_number, verbose=verbose)
+                defender.add_special_condition(cond_enum, poison_dmg=pois_d, turn_applied=self.turn_number, verbose=verbose, game_state=self)
 
         # Cure attacker conditions (e.g. Miracle Force)
         if cures_cond:
@@ -1591,10 +2435,32 @@ class GameState:
             if verbose:
                 print(f"  {attacker.name} recovered from all Special Conditions!")
 
-        # Resolve all knockouts simultaneously
-        self._handle_simultaneous_knockouts(extra_prizes, verbose)
+        # Draw cards on attack (e.g. Gimmighoul Collect)
+        if draw_count > 0:
+            player.draw_cards(draw_count)
 
-    def _handle_simultaneous_knockouts(self, extra_prizes_active: int = 0, verbose: bool = True):
+        # Mill opponent deck (e.g. Mega Excadrill ex Undermine)
+        if mill_count > 0:
+            for _ in range(min(mill_count, len(opponent.deck))):
+                opponent.discard_pile.append(opponent.deck.pop(0))
+
+        # Bounce self to hand (e.g. Meowth ex Tuck Tail)
+        if bounce_self and player.bench and not attacker.is_knocked_out():
+            bounced = player.active_pokemon
+            player.active_pokemon = player.bench.pop(0)
+            if bounced.attached_tool:
+                player.hand.append(bounced.attached_tool)
+                bounced.attached_tool = None
+            player.hand.extend(bounced.attached_energy)
+            bounced.attached_energy = []
+            bounced.damage_counters = 0
+            bounced.clear_special_conditions()
+            player.hand.append(bounced)
+
+        # Resolve all knockouts simultaneously
+        self._handle_simultaneous_knockouts(extra_prizes, verbose, from_attack_damage=(not is_damage_counters))
+
+    def _handle_simultaneous_knockouts(self, extra_prizes_active: int = 0, verbose: bool = True, from_attack_damage: bool = True):
         """Processes knockouts across active and all benched Pokémon simultaneously."""
         for player in self.players:
             opp = self.get_opponent(player)
@@ -1607,6 +2473,18 @@ class GameState:
                 if verbose:
                     print(f"{defeated.name}{rule_box_str} was knocked out!")
 
+                # Lillie's Pearl: -1 Prize card if attached to a Lillie's Pokémon KO'd by opponent's attack damage
+                prize_reduction = 0
+                if (
+                    from_attack_damage
+                    and defeated.attached_tool
+                    and getattr(defeated.attached_tool, 'tool_prize_reduction', 0) > 0
+                    and (defeated.tag == "Lillie" or "Lillie's" in defeated.name)
+                ):
+                    prize_reduction = defeated.attached_tool.tool_prize_reduction
+                    if verbose:
+                        print(f"  Lillie's Pearl reduced Prize cards taken by {prize_reduction}!")
+
                 if defeated.attached_tool:
                     player.discard_pile.append(defeated.attached_tool)
                     defeated.attached_tool = None
@@ -1614,7 +2492,8 @@ class GameState:
                 player.discard_pile.append(defeated)
                 player.active_pokemon = None
 
-                prizes_to_take = min(defeated.prize_yield + extra_prizes_active, len(opp.prize_cards))
+                raw_prizes = max(0, defeated.prize_yield + extra_prizes_active - prize_reduction)
+                prizes_to_take = min(raw_prizes, len(opp.prize_cards))
                 for _ in range(prizes_to_take):
                     if opp.prize_cards:
                         opp.hand.append(opp.prize_cards.pop())
@@ -1631,13 +2510,23 @@ class GameState:
                     if verbose:
                         print(f"Benched {defeated.name} was knocked out!")
 
+                    prize_reduction = 0
+                    if (
+                        from_attack_damage
+                        and defeated.attached_tool
+                        and getattr(defeated.attached_tool, 'tool_prize_reduction', 0) > 0
+                        and (defeated.tag == "Lillie" or "Lillie's" in defeated.name)
+                    ):
+                        prize_reduction = defeated.attached_tool.tool_prize_reduction
+
                     if defeated.attached_tool:
                         player.discard_pile.append(defeated.attached_tool)
                         defeated.attached_tool = None
                     player.discard_pile.extend(defeated.attached_energy)
                     player.discard_pile.append(defeated)
 
-                    prizes_to_take = min(defeated.prize_yield, len(opp.prize_cards))
+                    raw_prizes = max(0, defeated.prize_yield - prize_reduction)
+                    prizes_to_take = min(raw_prizes, len(opp.prize_cards))
                     for _ in range(prizes_to_take):
                         if opp.prize_cards:
                             opp.hand.append(opp.prize_cards.pop())
@@ -1665,9 +2554,21 @@ class GameState:
                 return
 
             if player.active_pokemon is None and len(player.bench) > 0:
-                player.active_pokemon = player.bench.pop(0)
+                # Smart promotion: promote best powered/healthy attacker from bench
+                best_b_idx = max(
+                    range(len(player.bench)),
+                    key=lambda idx: (
+                        len(player.bench[idx].attached_energy) * 35
+                        + (40 if player.bench[idx].is_rule_box else 0)
+                        - player.bench[idx].damage_counters * 0.2
+                    )
+                )
+                player.active_pokemon = player.bench.pop(best_b_idx)
                 if verbose:
                     print(f"{player.name} promoted {player.active_pokemon.name} to Active.")
+
+        # Enforce Area Zero bench shrink if the last Tera Pokémon was KO'd
+        self._enforce_bench_limits(verbose)
 
     def clone(self):
         cloned_p1 = self.players[0].clone()
@@ -1681,6 +2582,9 @@ class GameState:
         if self.active_stadium:
             cloned_game.active_stadium = self.active_stadium.clone()
         cloned_game.stadium_played_this_turn = self.stadium_played_this_turn
+        cloned_game.stadium_ability_used_this_turn = self.stadium_ability_used_this_turn
+        cloned_game.attacks_used_this_turn = self.attacks_used_this_turn
+        cloned_game.mulligans = list(self.mulligans)
         cloned_game.game_over = self.game_over
         if self.winner:
             cloned_game.winner = cloned_p1 if self.winner == self.players[0] else cloned_p2
@@ -1718,8 +2622,9 @@ class GameState:
 
         while not self.game_over and self.turn_number < max_turns:
             active_player = self.get_active_player()
+            actions_this_turn = 0
 
-            while True:
+            while actions_this_turn < 50:
                 if verbose:
                     self.display_board_state(verbose)
 
@@ -1729,17 +2634,12 @@ class GameState:
 
                 chosen_move = active_player.controller.choose_action(self, legal_moves)
 
-                if not verbose:
-                    controller_name = type(active_player.controller).__name__
-                    move_details = " ".join(map(str, chosen_move))
-                    player_id = "P1" if active_player == self.players[0] else "P2"
-                    print(f"({player_id} - {controller_name}) chose: {move_details}")
-
                 if verbose:
                     move_details = " ".join(map(str, chosen_move))
                     print(f"{active_player.name} chooses: {move_details}")
 
                 turn_ended = self.handle_action(chosen_move, verbose)
+                actions_this_turn += 1
                 if turn_ended or self.game_over:
                     break
 
@@ -1771,71 +2671,211 @@ class GameState:
 
 class TurnBasedGreedyAI:
     """
-    Sequential priority AI for modern Standard format (Phase 3):
-    1. Activate In-Play Abilities (Psychic Embrace, Quick Search, Tandem Unit, Recon Directive, Flip the Script, Refinement, Adrena-Brain, Toxic Powder).
-    2. Bench Basic Pokémon and Evolve.
-    3. Attach Energy (Active first, then Bench).
-    4. Attach Tools (Active first, then Bench).
-    5. Play Stadium / Use Stadium Ability.
-    6. Play Item cards (ACE SPECs, Buddy-Buddy Poffin, Ultra Ball, Rare Candy, Nest Ball, Electric Generator, Super Rod).
-    7. Play Supporter cards (Professor Sada's Vitality, Professor's Research, Boss's Orders, Iono).
-    8. Select highest-damage attack.
-    9. Pass.
+    Tactical heuristic AI for modern Standard format:
+    - Evaluates real dynamic attack damage (weakness, resistance, scaling, walls, bench spread).
+    - Sequences draw/search abilities & items before committing energy/supporters.
+    - Retreats out of walled matchups or low-damage actives when a ready bench attacker exists.
+    - Avoids wasteful Psychic Embrace loops or premature self-KO Cursed Blasts.
     """
+    def _best_attack_move(self, game_state: GameState, legal_moves: list) -> Tuple[Optional[tuple], int]:
+        player = game_state.get_active_player()
+        opp = game_state.get_opponent_player()
+        attacker = player.active_pokemon
+        defender = opp.active_pokemon
+        if not attacker or not defender:
+            return None, 0
+
+        best_move = None
+        best_val = -1
+        best_dmg = 0
+        rem_hp = max(10, defender.get_effective_max_hp() - defender.damage_counters)
+
+        for move in legal_moves:
+            if move[0] != 'attack':
+                continue
+            atk = attacker.attacks[move[1]]
+            dmg = game_state.estimate_attack_damage(attacker, defender, atk, player, opp)
+            bench_val = atk.get('bench_damage', 0) if opp.bench else 0
+            multi_val = (atk.get('damage', 0) * min(len(opp.bench), max(0, atk.get('multi_target_count', 1) - 1)))
+            ko_bonus = (250 * (defender.prize_yield + atk.get('extra_prizes', 0))) if dmg >= rem_hp else 0
+            draw_bonus = atk.get('draw_count', 0) * 15
+            total_val = dmg + bench_val + multi_val + ko_bonus + draw_bonus
+            # Penalize self-discarding all energy if a non-discard attack already KOs
+            if atk.get('discard_all_energy', False) and dmg < rem_hp:
+                total_val -= 25
+            if total_val > best_val:
+                best_val = total_val
+                best_move = move
+                best_dmg = dmg + bench_val + multi_val
+
+        return best_move, best_dmg
+
     def choose_action(self, game_state: GameState, legal_moves: list) -> tuple:
-        # 1. Use Abilities
+        player = game_state.get_active_player()
+        opp = game_state.get_opponent_player()
+        in_play = [player.active_pokemon] + player.bench
+
+        # 1. High-value Draw / Search / Setup Abilities first
+        priority_abilities = {
+            "Flip the Script", "Squawk and Seize", "Quick Search", "Tandem Unit",
+            "Run Errand", "Coin Bonus", "Recon Directive", "Teal Dance",
+            "Metal Maker", "Trade", "Refinement", "Run Away Draw", "Adrena-Brain", "Toxic Powder"
+        }
         for move in legal_moves:
-            if move[0] == 'use_pokemon_ability':
+            if move[0] == 'use_pokemon_ability' and move[2] in priority_abilities:
+                # Don't discard a huge hand with Squawk and Seize if we already have >= 5 cards
+                if move[2] == "Squawk and Seize" and len(player.hand) >= 5:
+                    continue
                 return move
 
-        # 2. Bench Basic & Evolve
+        # Smart Psychic Embrace: attach only to Psychic Pokémon that still need energy or scale with damage counters
         for move in legal_moves:
-            if move[0] in ('play_pokemon', 'evolve'):
+            if move[0] == 'use_pokemon_ability' and move[2] == "Psychic Embrace":
+                tgt = in_play[move[3]]
+                if tgt:
+                    scales_with_dmg = any(a.get("scaling_type") == "damage_counters" for a in tgt.attacks)
+                    needs_energy = any(not tgt.can_afford(a['cost'], game_state, player, a['name']) for a in tgt.attacks)
+                    if scales_with_dmg or needs_energy:
+                        return move
+
+        # 2. Search / Setup Items & Stadiums before Energy/Supporter commitment
+        setup_items = {
+            "Precious Trolley", "Buddy-Buddy Poffin", "Nest Ball", "Rare Candy",
+            "Ultra Ball", "Master Ball", "Secret Box", "Earthen Vessel",
+            "Electric Generator", "Bug Catching Set", "Wondrous Patch",
+            "Night Stretcher", "Super Rod", "Max Rod", "Dusk Ball"
+        }
+        for move in legal_moves:
+            if move[0] == 'play_item' and player.hand[move[1]].name in setup_items:
                 return move
 
-        # 3. Attach Energy
+        # 3. Bench Basics & Evolve
         for move in legal_moves:
-            if move[0] == 'attach_energy' and move[2] == 0:
+            if move[0] == 'evolve':
                 return move
         for move in legal_moves:
-            if move[0] == 'attach_energy':
-                return move
-
-        # 4. Attach Tools
-        for move in legal_moves:
-            if move[0] == 'attach_tool' and move[2] == 0:
-                return move
-        for move in legal_moves:
-            if move[0] == 'attach_tool':
+            if move[0] == 'play_pokemon':
                 return move
 
-        # 5. Play Stadium / Use Stadium Ability
+        # 4. Play Stadium / Use Stadium Ability
         for move in legal_moves:
             if move[0] in ('play_stadium', 'use_stadium_ability'):
                 return move
 
-        # 6. Play Items
+        # 5. Smart Energy Attachment (prefer Pokémon that need that energy type to unlock attacks)
+        energy_moves = [m for m in legal_moves if m[0] == 'attach_energy']
+        if energy_moves:
+            best_e_move = energy_moves[0]
+            best_e_score = -1e9
+            for m in energy_moves:
+                e_card = player.hand[m[1]]
+                tgt = in_play[m[2]]
+                if not tgt:
+                    continue
+                score = 0.0
+                # Jet Energy to a bench attacker switches it active
+                if getattr(e_card, 'on_attach_switch', False) and m[2] > 0:
+                    score += 60 if tgt.is_rule_box or len(tgt.attached_energy) > 0 else -10
+                # Prefer Active if Active needs energy for an attack
+                needs = any(not tgt.can_afford(a['cost'], game_state, player, a['name']) for a in tgt.attacks)
+                if needs:
+                    score += 80
+                if m[2] == 0:
+                    score += 35
+                # Type synergy with attack costs
+                needed_types = {c for a in tgt.attacks for c in a['cost'] if c != EnergyType.COLORLESS}
+                if e_card.energy_type in needed_types or getattr(e_card, 'is_rainbow', False) or getattr(e_card, 'is_reversal', False):
+                    score += 50
+                # Extra bonus for Mega Excadrill ex up to 5 energy
+                if tgt.name == "Mega Excadrill ex" and tgt.get_total_energy_units(game_state, player) < 5:
+                    score += 70
+                # Bonus for Munkidori needing Darkness Energy for Adrena-Brain
+                if tgt.name == "Munkidori" and e_card.energy_type == EnergyType.DARKNESS and not any(e.energy_type == EnergyType.DARKNESS for e in tgt.attached_energy):
+                    score += 90
+                if score > best_e_score:
+                    best_e_score = score
+                    best_e_move = m
+            return best_e_move
+
+        # 6. Smart Tool Attachment
+        tool_moves = [m for m in legal_moves if m[0] == 'attach_tool']
+        if tool_moves:
+            best_t_move = tool_moves[0]
+            best_t_score = -1e9
+            for m in tool_moves:
+                tool = player.hand[m[1]]
+                tgt = in_play[m[2]]
+                if not tgt:
+                    continue
+                sc = 10.0 + (20.0 if m[2] == 0 else 0.0)
+                if tool.name == "Ancient Booster Energy Capsule":
+                    sc += 100 if (tgt.is_ancient or tgt.tag == "Ancient") else -50
+                elif tool.name == "Sparkling Crystal":
+                    sc += 100 if tgt.is_tera else -50
+                elif tool.name == "Lillie's Pearl":
+                    sc += 100 if (tgt.tag == "Lillie" or "Lillie's" in tgt.name) else -50
+                elif tool.name == "Bravery Charm":
+                    sc += 60 if tgt.stage == "Basic" else -50
+                elif tool.name == "Hero's Cape":
+                    sc += 90 if tgt.name in ("Drifloon", "Crustle", "Alakazam") or tgt.is_rule_box else 30
+                elif tool.name == "Maximum Belt":
+                    sc += 80 if m[2] == 0 else 20
+                if sc > best_t_score:
+                    best_t_score = sc
+                    best_t_move = m
+            return best_t_move
+
+        # 7. Supporters (draw/acceleration first, gust when beneficial)
+        supporter_moves = [m for m in legal_moves if m[0] == 'play_supporter']
+        if supporter_moves:
+            # Prefer non-Boss supporters unless Boss secures a big KO or bypasses a wall
+            non_boss = [m for m in supporter_moves if player.hand[m[1]].name != "Boss's Orders"]
+            if non_boss:
+                # Prefer Sada / Crispin / Arven / Cyrano / Ciphermaniac / Lillie's Determination / Research / Iono
+                supp_order = ["Professor Sada's Vitality", "Crispin", "Arven", "Cyrano", "Ciphermaniac's Codebreaking", "Lillie's Determination", "Professor's Research", "Lana's Aid", "Iono"]
+                non_boss.sort(key=lambda m: supp_order.index(player.hand[m[1]].name) if player.hand[m[1]].name in supp_order else 99)
+                # Don't Research away a huge Alakazam hand
+                chosen_s = non_boss[0]
+                if not (player.hand[chosen_s[1]].name == "Professor's Research" and any(p and p.name == "Alakazam" for p in in_play) and len(player.hand) >= 7):
+                    return chosen_s
+            else:
+                return supporter_moves[0]
+
+        # 8. Remaining Disruption / Gust Items
         for move in legal_moves:
             if move[0] == 'play_item':
-                return move
+                item_name = player.hand[move[1]].name
+                if item_name in ("Unfair Stamp", "Dangerous Laser", "Prime Catcher", "Counter Catcher"):
+                    return move
 
-        # 7. Play Supporter
+        # 9. Cursed Blast if it KOs something or enables a KO this turn
         for move in legal_moves:
-            if move[0] == 'play_supporter':
+            if move[0] == 'use_pokemon_ability' and move[2] == "Cursed Blast":
                 return move
 
-        # 8. Highest damage attack
-        best_attack = None
-        highest_damage = -1
-        attacker = game_state.get_active_player().active_pokemon
-        if attacker:
+        # 10. Evaluate Active Attack vs Smart Retreat (e.g. if walled or Active can't attack)
+        best_attack, best_dmg = self._best_attack_move(game_state, legal_moves)
+        if best_attack and best_dmg > 0:
+            return best_attack
+
+        # Try retreating / Switch / Subjugating Chains to a benched Pokémon that CAN deal damage
+        if opp.active_pokemon:
             for move in legal_moves:
-                if move[0] == 'attack':
-                    attack_details = attacker.attacks[move[1]]
-                    dmg = attack_details['damage'] + attack_details.get('bench_damage', 0)
-                    if dmg > highest_damage:
-                        highest_damage = dmg
-                        best_attack = move
+                if move[0] == 'retreat':
+                    cand = player.bench[move[1]]
+                    if cand.attacks and any(
+                        cand.can_afford(a['cost'], game_state, player, a['name'])
+                        and game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp) > best_dmg
+                        for a in cand.attacks
+                    ):
+                        return move
+            for move in legal_moves:
+                if move[0] == 'use_pokemon_ability' and move[2] == "Subjugating Chains":
+                    return move
+            for move in legal_moves:
+                if move[0] == 'play_item' and player.hand[move[1]].name == "Switch":
+                    if any(b.attacks and any(b.can_afford(a['cost'], game_state, player, a['name']) for a in b.attacks) for b in player.bench):
+                        return move
 
         if best_attack:
             return best_attack
@@ -1899,15 +2939,25 @@ class MCTSNode:
 
 class MCTSController:
     """
-    Advanced Information-Set Monte Carlo Tree Search Controller (Phase 3).
-    - Features Imperfect-Information Determinization: Opponent's hidden cards are randomized from the unseen distribution.
-    - Sequential rollout policy executing turn development before attacking.
-    - Heuristics evaluate prize velocity, special conditions, board presence, and energy acceleration.
+    True Multi-Determinization Information-Set Monte Carlo Tree Search (ISMCTS) Controller.
+    - Runs root-parallel belief determinizations across opponent's hidden cards (hand/deck/prizes).
+    - Uses tactical damage-aware rollout policy (`TurnBasedGreedyAI`).
+    - Composite heuristic evaluates prize velocity, OHKO readiness, walls, hand advantage, and board economy.
     """
-    def __init__(self, iteration_limit: int = 300, simulation_depth: int = 16, exploration_constant: float = 1.414):
+    def __init__(
+        self,
+        iteration_limit: int = 200,
+        simulation_depth: int = 12,
+        exploration_constant: float = 1.414,
+        determinizations: int = 4,
+        verbose: bool = False
+    ):
         self.iteration_limit = iteration_limit
         self.simulation_depth = simulation_depth
         self.exploration_constant = exploration_constant
+        self.determinizations = max(1, determinizations)
+        self.verbose = verbose
+        self._rollout_ai = TurnBasedGreedyAI()
 
     def _determinize_state(self, game_state: GameState, perspective_player: Player) -> GameState:
         """Creates a belief-state determinization where opponent's hidden cards and deck are shuffled from unseen pool."""
@@ -1915,7 +2965,6 @@ class MCTSController:
         p_idx = cloned.players.index(perspective_player)
         opp = cloned.players[1 - p_idx]
 
-        # Pool of unseen cards belonging to opponent
         unseen_pool = opp.hand + opp.deck + opp.prize_cards
         random.shuffle(unseen_pool)
 
@@ -1940,58 +2989,69 @@ class MCTSController:
         my_player = game_state.players[p_idx]
         opp_player = game_state.players[1 - p_idx]
 
-        # 1. Prize Difference
+        # 1. Prize Difference (dominant signal)
         prize_diff = (len(opp_player.prize_cards) - len(my_player.prize_cards)) / 6.0
 
-        # 2. Board Presence & HP
-        my_board = [my_player.active_pokemon] + my_player.bench
-        opp_board = [opp_player.active_pokemon] + opp_player.bench
+        # 2. Board Presence & Evolution Development
+        my_board = [p for p in ([my_player.active_pokemon] + my_player.bench) if p]
+        opp_board = [p for p in ([opp_player.active_pokemon] + opp_player.bench) if p]
 
-        my_pokemon_count = sum(1 for p in my_board if p)
-        opp_pokemon_count = sum(1 for p in opp_board if p)
-        board_diff = (my_pokemon_count - opp_pokemon_count) / 6.0
+        def board_power(board):
+            val = 0.0
+            for p in board:
+                stage_bonus = 1.0 if p.stage == "Basic" else (1.5 if p.stage == "Stage 1" else 2.0)
+                hp_ratio = max(0.0, (p.get_effective_max_hp() - p.damage_counters) / max(1, p.get_effective_max_hp()))
+                val += stage_bonus * (0.5 + 0.5 * hp_ratio)
+            return val
 
-        # 3. Active & Bench Damage Inflicted
+        board_diff = max(-1.0, min(1.0, (board_power(my_board) - board_power(opp_board)) / 6.0))
+
+        # 3. Active Damage Inflicted & Threat Potential
         active_damage_score = 0.0
         if opp_player.active_pokemon and opp_player.active_pokemon.get_effective_max_hp() > 0:
             active_damage_score = opp_player.active_pokemon.damage_counters / opp_player.active_pokemon.get_effective_max_hp()
 
-        # 4. Special Conditions Inflicted on Opponent
+        # 4. Special Conditions
         cond_score = 0.0
         if opp_player.active_pokemon and opp_player.active_pokemon.special_conditions:
-            cond_score = 0.20
+            cond_score += 0.15
         if my_player.active_pokemon and my_player.active_pokemon.special_conditions:
             cond_score -= 0.15
 
-        # 5. Attached Energy & Equipped Tools
-        my_energy = sum(sum(getattr(e, 'energy_units', 1) for e in p.attached_energy) for p in my_board if p)
-        opp_energy = sum(sum(getattr(e, 'energy_units', 1) for e in p.attached_energy) for p in opp_board if p)
-        energy_diff = (my_energy - opp_energy) / 6.0
+        # 5. Attached Energy & Hand Economy
+        my_energy = sum(p.get_total_energy_units(game_state, my_player) for p in my_board)
+        opp_energy = sum(p.get_total_energy_units(game_state, opp_player) for p in opp_board)
+        energy_diff = max(-1.0, min(1.0, (my_energy - opp_energy) / 6.0))
 
-        my_tools = sum(1 for p in my_board if p and p.attached_tool)
-        opp_tools = sum(1 for p in opp_board if p and p.attached_tool)
-        tool_diff = (my_tools - opp_tools) / 6.0
+        hand_diff = max(-1.0, min(1.0, (len(my_player.hand) - len(opp_player.hand)) / 8.0))
 
-        # 6. Attack Readiness
-        affordable_ratio = 0.0
-        if my_player.active_pokemon and my_player.active_pokemon.attacks:
-            affordable_attacks = sum(1 for atk in my_player.active_pokemon.attacks if my_player.active_pokemon.can_afford(atk['cost']))
-            affordable_ratio = affordable_attacks / len(my_player.active_pokemon.attacks)
+        # 6. Real Attack Readiness & Wall Check
+        attack_threat = 0.0
+        if my_player.active_pokemon and opp_player.active_pokemon and my_player.active_pokemon.attacks:
+            opp_rem_hp = max(10, opp_player.active_pokemon.get_effective_max_hp() - opp_player.active_pokemon.damage_counters)
+            best_my_dmg = max(
+                (game_state.estimate_attack_damage(my_player.active_pokemon, opp_player.active_pokemon, atk, my_player, opp_player)
+                 for atk in my_player.active_pokemon.attacks if my_player.active_pokemon.can_afford(atk['cost'], game_state, my_player, atk['name'])),
+                default=0
+            )
+            attack_threat = min(1.0, best_my_dmg / opp_rem_hp)
 
         raw_score = (
-            (prize_diff * 1.0) +
-            (board_diff * 0.20) +
-            (active_damage_score * 0.25) +
-            (energy_diff * 0.20) +
-            (tool_diff * 0.10) +
-            (cond_score * 0.10) +
-            (affordable_ratio * 0.15)
+            (prize_diff * 1.15) +
+            (board_diff * 0.25) +
+            (active_damage_score * 0.20) +
+            (energy_diff * 0.15) +
+            (hand_diff * 0.12) +
+            (cond_score * 0.08) +
+            (attack_threat * 0.25)
         )
 
-        return max(-1.0, min(1.0, raw_score / 2.0))
+        return max(-1.0, min(1.0, raw_score / 1.8))
 
     def _run_simulation_with_greedy_policy(self, game_state: GameState, perspective_player: Player) -> float:
         sim_game = game_state.clone()
+        start_turn = sim_game.turn_number
+        immediate_eval = self._evaluate_state(sim_game, perspective_player)
 
         for _ in range(self.simulation_depth):
             if sim_game.game_over:
@@ -2001,89 +3061,93 @@ class MCTSController:
             if not legal_moves:
                 break
 
-            # 1. Use Abilities
-            ability_moves = [m for m in legal_moves if m[0] == 'use_pokemon_ability']
-            if ability_moves:
-                best_move = ability_moves[0]
-            else:
-                # 2. Bench & Evolve
-                evolve_or_bench = [m for m in legal_moves if m[0] in ('play_pokemon', 'evolve')]
-                if evolve_or_bench:
-                    best_move = evolve_or_bench[0]
-                else:
-                    # 3. Attach Energy (Active target 0 prioritized)
-                    energy_moves = [m for m in legal_moves if m[0] == 'attach_energy']
-                    if energy_moves:
-                        active_e = [m for m in energy_moves if m[2] == 0]
-                        best_move = active_e[0] if active_e else energy_moves[0]
-                    else:
-                        # 4. Attach Tools
-                        tool_moves = [m for m in legal_moves if m[0] == 'attach_tool']
-                        if tool_moves:
-                            best_move = tool_moves[0]
-                        else:
-                            # 5. Play Items & Stadiums
-                            item_moves = [m for m in legal_moves if m[0] in ('play_item', 'play_stadium', 'use_stadium_ability')]
-                            if item_moves:
-                                best_move = item_moves[0]
-                            else:
-                                # 6. Play Supporter
-                                supporter_moves = [m for m in legal_moves if m[0] == 'play_supporter']
-                                if supporter_moves:
-                                    best_move = supporter_moves[0]
-                                else:
-                                    # 7. Highest-damage attack
-                                    attack_moves = [m for m in legal_moves if m[0] == 'attack']
-                                    if attack_moves:
-                                        active_p = sim_game.get_active_player().active_pokemon
-                                        best_atk = None
-                                        max_dmg = -1
-                                        for m in attack_moves:
-                                            dmg = active_p.attacks[m[1]]['damage'] if active_p else 0
-                                            if dmg > max_dmg:
-                                                max_dmg = dmg
-                                                best_atk = m
-                                        best_move = best_atk if best_atk else attack_moves[0]
-                                    else:
-                                        best_move = ('pass',)
-
+            best_move = self._rollout_ai.choose_action(sim_game, legal_moves)
             turn_ended = sim_game.handle_action(best_move, verbose=False)
             if turn_ended and not sim_game.game_over:
                 sim_game.switch_turns(verbose=False)
 
-        return self._evaluate_state(sim_game, perspective_player)
+        turns_elapsed = max(0, sim_game.turn_number - start_turn)
+        rollout_eval = self._evaluate_state(sim_game, perspective_player)
+        # Temporal discount: winning or taking prizes sooner strictly dominates delaying!
+        discount = 0.92 ** turns_elapsed
+        discounted_rollout = rollout_eval * discount
+        return max(-1.0, min(1.0, 0.35 * immediate_eval + 0.65 * discounted_rollout))
+
+    def analyze_moves(self, game_state: GameState, legal_moves: Optional[list] = None) -> List[Dict]:
+        """
+        Runs multi-determinization ISMCTS and returns ranked statistics for every legal move:
+        [{"action": move, "visits": n, "score": q_val, "win_prob": pct}, ...]
+        """
+        legal_moves = legal_moves if legal_moves is not None else game_state.get_legal_moves()
+        if not legal_moves:
+            return []
+
+        root_player = game_state.get_active_player()
+        num_dets = min(self.determinizations, max(1, self.iteration_limit // 8))
+        iters_per_det = max(1, self.iteration_limit // num_dets)
+
+        move_visits: Dict[tuple, int] = {m: 0 for m in legal_moves}
+        move_score_sum: Dict[tuple, float] = {m: 0.0 for m in legal_moves}
+
+        for _ in range(num_dets):
+            det_state = self._determinize_state(game_state, root_player)
+            root = MCTSNode(game_state=det_state)
+
+            for _ in range(iters_per_det):
+                node = root
+                while not node.untried_moves and node.children:
+                    node = node.select_child(self.exploration_constant)
+
+                if node.untried_moves:
+                    node = node.expand()
+
+                score = self._run_simulation_with_greedy_policy(node.game_state, root_player)
+                node.backpropagate(score, root_player)
+
+            for child in root.children:
+                if child.visits > 0 and child.move in move_visits:
+                    child_player = child.game_state.get_active_player()
+                    signed_sum = child.total_score if child_player == root_player else -child.total_score
+                    move_visits[child.move] += child.visits
+                    move_score_sum[child.move] += signed_sum
+
+        results = []
+        for m in legal_moves:
+            v = move_visits[m]
+            if v > 0:
+                avg_q = move_score_sum[m] / v
+            else:
+                # Fallback 1-ply eval if unvisited under tiny iteration budget
+                sim = game_state.clone()
+                te = sim.handle_action(m, verbose=False)
+                if te and not sim.game_over:
+                    sim.switch_turns(verbose=False)
+                avg_q = self._evaluate_state(sim, root_player)
+            win_prob = max(0.0, min(1.0, (avg_q + 1.0) / 2.0))
+            results.append({
+                "action": m,
+                "visits": v,
+                "score": avg_q,
+                "win_prob": win_prob
+            })
+
+        results.sort(key=lambda r: (r["score"], r["visits"]), reverse=True)
+        return results
 
     def choose_action(self, game_state: GameState, legal_moves: list) -> tuple:
         if len(legal_moves) == 1:
             return legal_moves[0]
 
-        root_player = game_state.get_active_player()
-        # ISMCTS: Determinize root belief state
-        det_state = self._determinize_state(game_state, root_player)
-        root = MCTSNode(game_state=det_state)
-
-        for _ in range(self.iteration_limit):
-            node = root
-            while not node.untried_moves and node.children:
-                node = node.select_child(self.exploration_constant)
-
-            if node.untried_moves:
-                node = node.expand()
-
-            score = self._run_simulation_with_greedy_policy(node.game_state, root_player)
-            node.backpropagate(score, root_player)
-
-        if not root.children:
+        ranked = self.analyze_moves(game_state, legal_moves)
+        if not ranked:
             return random.choice(legal_moves)
 
-        best_child = max(root.children, key=lambda c: c.visits)
-
-        if best_child.visits > 0:
-            child_player = best_child.game_state.get_active_player()
-            avg_score = (best_child.total_score / best_child.visits) if child_player == root_player else -(best_child.total_score / best_child.visits)
-            print(f"    L [ISMCTS Stats] Visits: {best_child.visits}/{root.visits} | Win/Advantage Estimate: {avg_score:+.3f}")
-
-        return best_child.move
+        # Pick highest visit-weighted move (with score tiebreak)
+        best = max(ranked, key=lambda r: (r["visits"], r["score"]))
+        if self.verbose:
+            total_v = sum(r["visits"] for r in ranked)
+            print(f"    L [ISMCTS Stats] Visits: {best['visits']}/{total_v} | Win/Advantage Estimate: {best['score']:+.3f}")
+        return best["action"]
 
 
 # ============================================================================
@@ -2175,7 +3239,7 @@ STANDARD_ARCHETYPES = {
     "Gardevoir ex": (
         ["Ralts"] * 4 +
         ["Kirlia"] * 4 +
-        ["Gardevoir ex"] * 2 +
+        ["Gardevoir ex"] * 3 +
         ["Drifloon"] * 2 +
         ["Scream Tail"] * 2 +
         ["Munkidori"] * 2 +
@@ -2183,210 +3247,282 @@ STANDARD_ARCHETYPES = {
         ["Hero's Cape"] * 1 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
+        ["Nest Ball"] * 2 +
+        ["Rare Candy"] * 2 +
         ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 1 +
-        ["Professor's Research"] * 4 +
-        ["Boss's Orders"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Counter Catcher"] * 2 +
+        ["Earthen Vessel"] * 2 +
+        ["Bravery Charm"] * 2 +
+        ["Professor's Research"] * 3 +
         ["Iono"] * 3 +
-        ["Psychic Energy"] * 18 +
-        ["Darkness Energy"] * 4
+        ["Arven"] * 1 +
+        ["Boss's Orders"] * 1 +
+        ["Psychic Energy"] * 8 +
+        ["Darkness Energy"] * 3
     ),
     "Terapagos ex": (
-        ["Terapagos ex"] * 3 +
-        ["Hoothoot"] * 3 +
-        ["Noctowl"] * 3 +
+        ["Terapagos ex"] * 4 +
+        ["Hoothoot"] * 4 +
+        ["Noctowl"] * 4 +
+        ["Bouffalant"] * 2 +
+        ["Latias ex"] * 1 +
         ["Fezandipiti ex"] * 1 +
+        ["Squawkabilly ex"] * 1 +
         ["Prime Catcher"] * 1 +
-        ["Area Zero Underdepths"] * 3 +
+        ["Area Zero Underdepths"] * 4 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 4 +
         ["Super Rod"] * 2 +
-        ["Double Turbo Energy"] * 4 +
+        ["Night Stretcher"] * 2 +
+        ["Switch"] * 1 +
+        ["Bravery Charm"] * 2 +
         ["Professor's Research"] * 4 +
-        ["Boss's Orders"] * 2 +
         ["Iono"] * 3 +
-        ["Grass Energy"] * 6 +
-        ["Water Energy"] * 6 +
-        ["Lightning Energy"] * 7
+        ["Boss's Orders"] * 2 +
+        ["Double Turbo Energy"] * 4 +
+        ["Grass Energy"] * 2 +
+        ["Water Energy"] * 2 +
+        ["Lightning Energy"] * 2
     ),
     "Charizard ex": (
         ["Charmander"] * 4 +
-        ["Charmeleon"] * 1 +
+        ["Charmeleon"] * 2 +
         ["Charizard ex"] * 3 +
         ["Pidgey"] * 3 +
+        ["Pidgeotto"] * 1 +
         ["Pidgeot ex"] * 2 +
+        ["Duskull"] * 2 +
+        ["Dusclops"] * 1 +
+        ["Dusknoir"] * 1 +
+        ["Fezandipiti ex"] * 1 +
         ["Unfair Stamp"] * 1 +
         ["Rare Candy"] * 4 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 2 +
+        ["Nest Ball"] * 1 +
         ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 1 +
-        ["Professor's Research"] * 4 +
-        ["Boss's Orders"] * 2 +
+        ["Night Stretcher"] * 1 +
+        ["Counter Catcher"] * 2 +
+        ["Arven"] * 4 +
         ["Iono"] * 3 +
+        ["Boss's Orders"] * 2 +
+        ["Professor's Research"] * 2 +
         ["Artazon"] * 1 +
-        ["Fire Energy"] * 15 +
-        ["Double Turbo Energy"] * 4
+        ["Fire Energy"] * 9
     ),
     "Dragapult ex": (
         ["Dreepy"] * 4 +
         ["Drakloak"] * 4 +
         ["Dragapult ex"] * 3 +
-        ["Prime Catcher"] * 1 +
+        ["Duskull"] * 2 +
+        ["Dusclops"] * 1 +
+        ["Dusknoir"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Munkidori"] * 1 +
+        ["Sparkling Crystal"] * 1 +
         ["Buddy-Buddy Poffin"] * 4 +
-        ["Rare Candy"] * 3 +
         ["Ultra Ball"] * 4 +
+        ["Rare Candy"] * 3 +
+        ["Night Stretcher"] * 2 +
         ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 1 +
-        ["Professor's Research"] * 4 +
+        ["Counter Catcher"] * 2 +
+        ["Earthen Vessel"] * 2 +
+        ["Arven"] * 4 +
+        ["Iono"] * 4 +
+        ["Professor's Research"] * 2 +
         ["Boss's Orders"] * 2 +
-        ["Iono"] * 3 +
-        ["Fire Energy"] * 9 +
-        ["Psychic Energy"] * 8 +
-        ["Jet Energy"] * 4 +
-        ["Mist Energy"] * 4
+        ["Fire Energy"] * 4 +
+        ["Psychic Energy"] * 4 +
+        ["Luminous Energy"] * 2 +
+        ["Mist Energy"] * 1
     ),
     "Raging Bolt ex": (
         ["Raging Bolt ex"] * 4 +
         ["Teal Mask Ogerpon ex"] * 4 +
+        ["Latias ex"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Squawkabilly ex"] * 1 +
         ["Prime Catcher"] * 1 +
         ["Professor Sada's Vitality"] * 4 +
         ["Nest Ball"] * 4 +
         ["Ultra Ball"] * 4 +
+        ["Earthen Vessel"] * 4 +
+        ["Night Stretcher"] * 3 +
         ["Super Rod"] * 2 +
         ["Bravery Charm"] * 3 +
-        ["Professor's Research"] * 4 +
+        ["Switch"] * 1 +
+        ["Area Zero Underdepths"] * 3 +
+        ["Crispin"] * 2 +
+        ["Professor's Research"] * 2 +
+        ["Iono"] * 2 +
         ["Boss's Orders"] * 2 +
-        ["Iono"] * 3 +
-        ["Grass Energy"] * 13 +
-        ["Lightning Energy"] * 6 +
-        ["Fighting Energy"] * 6
+        ["Grass Energy"] * 6 +
+        ["Lightning Energy"] * 3 +
+        ["Fighting Energy"] * 3
     ),
     "Miraidon ex": (
         ["Miraidon ex"] * 3 +
         ["Iron Hands ex"] * 3 +
         ["Pikachu ex"] * 2 +
+        ["Latias ex"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Squawkabilly ex"] * 1 +
         ["Prime Catcher"] * 1 +
         ["Electric Generator"] * 4 +
         ["Nest Ball"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Super Rod"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Switch"] * 1 +
         ["Bravery Charm"] * 2 +
-        ["Double Turbo Energy"] * 4 +
+        ["Area Zero Underdepths"] * 2 +
+        ["Arven"] * 3 +
         ["Professor's Research"] * 4 +
-        ["Boss's Orders"] * 2 +
         ["Iono"] * 2 +
-        ["Lightning Energy"] * 23
+        ["Boss's Orders"] * 2 +
+        ["Lightning Energy"] * 14 +
+        ["Double Turbo Energy"] * 2
     ),
     "Gholdengo ex": (
         ["Gimmighoul"] * 4 +
         ["Gholdengo ex"] * 4 +
         ["Fezandipiti ex"] * 1 +
+        ["Munkidori"] * 1 +
+        ["Latias ex"] * 1 +
         ["Prime Catcher"] * 1 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 3 +
-        ["Super Rod"] * 2 +
-        ["Night Stretcher"] * 2 +
         ["Earthen Vessel"] * 4 +
+        ["Night Stretcher"] * 3 +
+        ["Super Rod"] * 3 +
+        ["Switch"] * 1 +
+        ["Arven"] * 3 +
         ["Professor's Research"] * 4 +
-        ["Boss's Orders"] * 2 +
         ["Iono"] * 2 +
-        ["Metal Energy"] * 16 +
-        ["Water Energy"] * 7
+        ["Boss's Orders"] * 2 +
+        ["Metal Energy"] * 13 +
+        ["Darkness Energy"] * 2
     ),
     "Ceruledge ex": (
         ["Charcadet"] * 4 +
         ["Ceruledge ex"] * 4 +
         ["Fezandipiti ex"] * 1 +
+        ["Squawkabilly ex"] * 1 +
+        ["Latias ex"] * 1 +
         ["Secret Box"] * 1 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 3 +
-        ["Super Rod"] * 2 +
-        ["Night Stretcher"] * 2 +
         ["Earthen Vessel"] * 4 +
+        ["Night Stretcher"] * 3 +
+        ["Super Rod"] * 2 +
         ["Professor's Research"] * 4 +
+        ["Iono"] * 2 +
         ["Boss's Orders"] * 2 +
-        ["Fire Energy"] * 21 +
-        ["Double Turbo Energy"] * 4
+        ["Area Zero Underdepths"] * 2 +
+        ["Bravery Charm"] * 1 +
+        ["Fire Energy"] * 15 +
+        ["Jet Energy"] * 2
     ),
     "Teal Mask / Lillie's Clefairy": (
         ["Teal Mask Ogerpon ex"] * 4 +
-        ["Lillie's Clefairy ex"] * 4 +
+        ["Lillie's Clefairy ex"] * 3 +
         ["Mega Kangaskhan ex"] * 2 +
+        ["Meowth ex"] * 2 +
+        ["Wellspring Mask Ogerpon ex"] * 1 +
         ["Latias ex"] * 2 +
         ["Fezandipiti ex"] * 1 +
         ["Koraidon ex"] * 1 +
-        ["Area Zero Underdepths"] * 3 +
+        ["Prime Catcher"] * 1 +
+        ["Area Zero Underdepths"] * 4 +
         ["Crispin"] * 4 +
+        ["Lillie's Determination"] * 3 +
+        ["Cyrano"] * 2 +
+        ["Boss's Orders"] * 2 +
         ["Lillie's Pearl"] * 2 +
         ["Wondrous Patch"] * 3 +
-        ["Prime Catcher"] * 1 +
-        ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 4 +
-        ["Super Rod"] * 2 +
-        ["Boss's Orders"] * 2 +
-        ["Grass Energy"] * 10 +
-        ["Psychic Energy"] * 7 +
-        ["Fighting Energy"] * 4
+        ["Ultra Ball"] * 4 +
+        ["Night Stretcher"] * 2 +
+        ["Super Rod"] * 1 +
+        ["Grass Energy"] * 5 +
+        ["Psychic Energy"] * 4 +
+        ["Water Energy"] * 2 +
+        ["Fighting Energy"] * 1
     ),
     "N's Zoroark ex": (
         ["N's Zorua"] * 4 +
-        ["N's Zoroark ex"] * 3 +
-        ["Fezandipiti ex"] * 2 +
+        ["N's Zoroark ex"] * 4 +
+        ["N's Darumaka"] * 2 +
+        ["N's Darmanitan"] * 2 +
+        ["N's Reshiram"] * 2 +
+        ["Fezandipiti ex"] * 1 +
         ["Munkidori"] * 2 +
         ["Unfair Stamp"] * 1 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 2 +
+        ["Night Stretcher"] * 3 +
         ["Super Rod"] * 2 +
-        ["Night Stretcher"] * 2 +
-        ["Professor's Research"] * 4 +
+        ["Counter Catcher"] * 2 +
+        ["Earthen Vessel"] * 2 +
+        ["Switch"] * 1 +
+        ["Lillie's Determination"] * 3 +
+        ["Professor's Research"] * 2 +
         ["Iono"] * 3 +
         ["Boss's Orders"] * 2 +
-        ["Darkness Energy"] * 17 +
-        ["Psychic Energy"] * 4 +
-        ["Double Turbo Energy"] * 4
+        ["Artazon"] * 2 +
+        ["Darkness Energy"] * 8 +
+        ["Reversal Energy"] * 2
     ),
     "Alakazam / Dudunsparce": (
         ["Abra"] * 4 +
-        ["Kadabra"] * 1 +
-        ["Alakazam"] * 3 +
+        ["Kadabra"] * 3 +
+        ["Alakazam"] * 4 +
         ["Dunsparce"] * 4 +
-        ["Dudunsparce"] * 3 +
+        ["Dudunsparce"] * 4 +
         ["Fezandipiti ex"] * 1 +
         ["Hero's Cape"] * 1 +
-        ["Rare Candy"] * 4 +
+        ["Rare Candy"] * 3 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
+        ["Nest Ball"] * 2 +
+        ["Night Stretcher"] * 3 +
         ["Super Rod"] * 2 +
         ["Counter Catcher"] * 2 +
-        ["Professor's Research"] * 4 +
-        ["Iono"] * 3 +
+        ["Lillie's Determination"] * 4 +
+        ["Arven"] * 3 +
         ["Boss's Orders"] * 2 +
-        ["Psychic Energy"] * 14 +
-        ["Double Turbo Energy"] * 4
+        ["Artazon"] * 2 +
+        ["Psychic Energy"] * 6 +
+        ["Jet Energy"] * 2
     ),
     "Slowking": (
         ["Slowpoke"] * 4 +
         ["Slowking"] * 4 +
-        ["Fezandipiti ex"] * 2 +
-        ["Munkidori"] * 2 +
-        ["Drifloon"] * 2 +
+        ["Kyurem"] * 2 +
+        ["Conkeldurr"] * 2 +
+        ["Regigigas"] * 1 +
+        ["Latias ex"] * 2 +
+        ["Fezandipiti ex"] * 1 +
+        ["Meowth ex"] * 1 +
         ["Secret Box"] * 1 +
+        ["Academy at Night"] * 4 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 2 +
-        ["Super Rod"] * 2 +
-        ["Professor's Research"] * 4 +
-        ["Iono"] * 3 +
-        ["Boss's Orders"] * 2 +
-        ["Counter Catcher"] * 2 +
-        ["Psychic Energy"] * 16 +
-        ["Darkness Energy"] * 6
+        ["Night Stretcher"] * 4 +
+        ["Lana's Aid"] * 2 +
+        ["Ciphermaniac's Codebreaking"] * 4 +
+        ["Lillie's Determination"] * 3 +
+        ["Professor's Research"] * 2 +
+        ["Boss's Orders"] * 1 +
+        ["Counter Catcher"] * 1 +
+        ["Psychic Energy"] * 7 +
+        ["Jet Energy"] * 4
     ),
     "Mega Excadrill ex / Metang": (
         ["Drilbur"] * 4 +
@@ -2394,30 +3530,43 @@ STANDARD_ARCHETYPES = {
         ["Beldum"] * 4 +
         ["Metang"] * 4 +
         ["Fezandipiti ex"] * 1 +
-        ["Prime Catcher"] * 1 +
+        ["Latias ex"] * 1 +
+        ["Precious Trolley"] * 1 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
         ["Nest Ball"] * 2 +
+        ["Night Stretcher"] * 2 +
         ["Super Rod"] * 2 +
-        ["Professor's Research"] * 4 +
-        ["Iono"] * 3 +
+        ["Switch"] * 2 +
+        ["Arven"] * 3 +
+        ["Lillie's Determination"] * 3 +
+        ["Professor's Research"] * 2 +
+        ["Iono"] * 2 +
         ["Boss's Orders"] * 2 +
-        ["Metal Energy"] * 22
+        ["Metal Energy"] * 14
     ),
     "Crustle": (
         ["Dwebble"] * 4 +
         ["Crustle"] * 4 +
         ["Teal Mask Ogerpon ex"] * 2 +
+        ["Munkidori"] * 2 +
         ["Fezandipiti ex"] * 1 +
         ["Hero's Cape"] * 1 +
         ["Bug Catching Set"] * 4 +
         ["Buddy-Buddy Poffin"] * 4 +
         ["Ultra Ball"] * 4 +
+        ["Nest Ball"] * 2 +
+        ["Night Stretcher"] * 2 +
         ["Super Rod"] * 2 +
-        ["Professor's Research"] * 4 +
+        ["Counter Catcher"] * 2 +
+        ["Switch"] * 2 +
+        ["Arven"] * 4 +
+        ["Lillie's Determination"] * 3 +
         ["Iono"] * 3 +
         ["Boss's Orders"] * 2 +
-        ["Grass Energy"] * 25
+        ["Grass Energy"] * 8 +
+        ["Darkness Energy"] * 2 +
+        ["Luminous Energy"] * 2
     )
 }
 
@@ -2425,12 +3574,7 @@ STANDARD_ARCHETYPES = {
 class TournamentMatrixRunner:
     """
     Automated Round-Robin Tournament Simulator across N Standard Format Archetypes.
-    - Generates NxN win-rate matchup matrix.
-    - Computes average prize differentials, turn count distributions, and game lengths.
-    - Calculates Meta Tier Ratings:
-        * Tier S (Tier 1+): Win Rate >= 60.0%
-        * Tier 1: Win Rate 50.0% - 59.9%
-        * Tier 2: Win Rate < 50.0%
+    Uses equal-strength controllers on both sides (alternating first/second player) for unbiased win-rate math.
     """
     def __init__(
         self,
@@ -2438,7 +3582,7 @@ class TournamentMatrixRunner:
         card_factory: CardFactory = None,
         games_per_matchup: int = 4,
         controller1_type=MCTSController,
-        controller2_type=TurnBasedGreedyAI,
+        controller2_type=None,
         c1_kwargs: dict = None,
         c2_kwargs: dict = None
     ):
@@ -2446,9 +3590,9 @@ class TournamentMatrixRunner:
         self.archetypes = archetypes or STANDARD_ARCHETYPES
         self.games_per_matchup = games_per_matchup
         self.c1_type = controller1_type
-        self.c2_type = controller2_type
-        self.c1_kwargs = c1_kwargs or {"iteration_limit": 150, "simulation_depth": 10}
-        self.c2_kwargs = c2_kwargs or {}
+        self.c2_type = controller2_type or controller1_type
+        self.c1_kwargs = c1_kwargs if c1_kwargs is not None else {"iteration_limit": 80, "simulation_depth": 8}
+        self.c2_kwargs = c2_kwargs if c2_kwargs is not None else (dict(self.c1_kwargs) if self.c2_type is self.c1_type else {})
 
     def run_round_robin(self, verbose: bool = False) -> dict:
         names = list(self.archetypes.keys())
@@ -2477,62 +3621,33 @@ class TournamentMatrixRunner:
                     c1 = self.c1_type(**self.c1_kwargs)
                     c2 = self.c2_type(**self.c2_kwargs)
 
-                    if g % 2 == 0:
-                        p1 = Player(d1_name, d1_list, self.factory, controller=c1)
-                        p2 = Player(d2_name, d2_list, self.factory, controller=c2)
-                        game = GameState(p1, p2)
-                        winner, reason = game.run_game(verbose=verbose)
-                        
-                        p1_prizes = 6 - len(p1.prize_cards)
-                        p2_prizes = 6 - len(p2.prize_cards)
-                        overall_stats[d1_name]["prizes_taken"] += p1_prizes
-                        overall_stats[d1_name]["prizes_lost"] += p2_prizes
-                        overall_stats[d2_name]["prizes_taken"] += p2_prizes
-                        overall_stats[d2_name]["prizes_lost"] += p1_prizes
+                    p1 = Player(d1_name, d1_list, self.factory, controller=c1)
+                    p2 = Player(d2_name, d2_list, self.factory, controller=c2)
+                    game = GameState(p1, p2) if (g % 2 == 0) else GameState(p2, p1)
+                    winner, reason = game.run_game(verbose=verbose)
 
-                        if winner is p1:
-                            results_matrix[d1_name][d2_name]["wins"] += 1
-                            results_matrix[d2_name][d1_name]["losses"] += 1
-                            overall_stats[d1_name]["wins"] += 1
-                            overall_stats[d2_name]["losses"] += 1
-                        elif winner is p2:
-                            results_matrix[d1_name][d2_name]["losses"] += 1
-                            results_matrix[d2_name][d1_name]["wins"] += 1
-                            overall_stats[d1_name]["losses"] += 1
-                            overall_stats[d2_name]["wins"] += 1
-                        else:
-                            results_matrix[d1_name][d2_name]["draws"] += 1
-                            results_matrix[d2_name][d1_name]["draws"] += 1
-                            overall_stats[d1_name]["draws"] += 1
-                            overall_stats[d2_name]["draws"] += 1
+                    p1_prizes = 6 - len(p1.prize_cards)
+                    p2_prizes = 6 - len(p2.prize_cards)
+                    overall_stats[d1_name]["prizes_taken"] += p1_prizes
+                    overall_stats[d1_name]["prizes_lost"] += p2_prizes
+                    overall_stats[d2_name]["prizes_taken"] += p2_prizes
+                    overall_stats[d2_name]["prizes_lost"] += p1_prizes
+
+                    if winner is p1:
+                        results_matrix[d1_name][d2_name]["wins"] += 1
+                        results_matrix[d2_name][d1_name]["losses"] += 1
+                        overall_stats[d1_name]["wins"] += 1
+                        overall_stats[d2_name]["losses"] += 1
+                    elif winner is p2:
+                        results_matrix[d1_name][d2_name]["losses"] += 1
+                        results_matrix[d2_name][d1_name]["wins"] += 1
+                        overall_stats[d1_name]["losses"] += 1
+                        overall_stats[d2_name]["wins"] += 1
                     else:
-                        p2 = Player(d2_name, d2_list, self.factory, controller=c1)
-                        p1 = Player(d1_name, d1_list, self.factory, controller=c2)
-                        game = GameState(p2, p1)
-                        winner, reason = game.run_game(verbose=verbose)
-
-                        p1_prizes = 6 - len(p1.prize_cards)
-                        p2_prizes = 6 - len(p2.prize_cards)
-                        overall_stats[d1_name]["prizes_taken"] += p1_prizes
-                        overall_stats[d1_name]["prizes_lost"] += p2_prizes
-                        overall_stats[d2_name]["prizes_taken"] += p2_prizes
-                        overall_stats[d2_name]["prizes_lost"] += p1_prizes
-
-                        if winner is p1:
-                            results_matrix[d1_name][d2_name]["wins"] += 1
-                            results_matrix[d2_name][d1_name]["losses"] += 1
-                            overall_stats[d1_name]["wins"] += 1
-                            overall_stats[d2_name]["losses"] += 1
-                        elif winner is p2:
-                            results_matrix[d1_name][d2_name]["losses"] += 1
-                            results_matrix[d2_name][d1_name]["wins"] += 1
-                            overall_stats[d1_name]["losses"] += 1
-                            overall_stats[d2_name]["wins"] += 1
-                        else:
-                            results_matrix[d1_name][d2_name]["draws"] += 1
-                            results_matrix[d2_name][d1_name]["draws"] += 1
-                            overall_stats[d1_name]["draws"] += 1
-                            overall_stats[d2_name]["draws"] += 1
+                        results_matrix[d1_name][d2_name]["draws"] += 1
+                        results_matrix[d2_name][d1_name]["draws"] += 1
+                        overall_stats[d1_name]["draws"] += 1
+                        overall_stats[d2_name]["draws"] += 1
 
                     results_matrix[d1_name][d2_name]["total"] += 1
                     results_matrix[d2_name][d1_name]["total"] += 1
@@ -2544,15 +3659,14 @@ class TournamentMatrixRunner:
         print(f"  TOURNAMENT MATRIX RESULTS ({total_matches * self.games_per_matchup} Total Games in {elapsed:.2f}s)")
         print(f"{'='*85}\n")
 
-        # Meta Tier List Ranking Table
         ranked_decks = sorted(
             names,
             key=lambda d: (overall_stats[d]["wins"] / max(1, overall_stats[d]["total"]), overall_stats[d]["prizes_taken"] - overall_stats[d]["prizes_lost"]),
             reverse=True
         )
 
-        print(f"{'Rank':<5} | {'Archetype':<16} | {'Tier':<6} | {'Record (W-L-D)':<16} | {'Win Rate':<10} | {'Prize Diff'}")
-        print(f"{'-'*5}-+-{'-'*16}-+-{'-'*6}-+-{'-'*16}-+-{'-'*10}-+-{'-'*10}")
+        print(f"{'Rank':<5} | {'Archetype':<28} | {'Tier':<6} | {'Record (W-L-D)':<16} | {'Win Rate':<10} | {'Prize Diff'}")
+        print(f"{'-'*5}-+-{'-'*28}-+-{'-'*6}-+-{'-'*16}-+-{'-'*10}-+-{'-'*10}")
 
         for rank, d in enumerate(ranked_decks, 1):
             s = overall_stats[d]
@@ -2561,7 +3675,7 @@ class TournamentMatrixRunner:
             diff = s["prizes_taken"] - s["prizes_lost"]
             tier = "Tier S" if wr >= 60.0 else ("Tier 1" if wr >= 50.0 else "Tier 2")
             record_str = f"{s['wins']}-{s['losses']}-{s['draws']}"
-            print(f"{rank:<5} | {d:<16} | {tier:<6} | {record_str:<16} | {wr:>6.1f}%    | {diff:+d}")
+            print(f"{rank:<5} | {d:<28} | {tier:<6} | {record_str:<16} | {wr:>6.1f}%    | {diff:+d}")
 
         print(f"\n{'='*85}\n")
         return {

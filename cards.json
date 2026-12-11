@@ -13,12 +13,17 @@
     "attacks": [
       {
         "name": "Gnaw",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 10
       },
       {
         "name": "Thunder Jolt",
-        "cost": ["Lightning", "Colorless"],
+        "cost": [
+          "Lightning",
+          "Colorless"
+        ],
         "damage": 30
       }
     ],
@@ -38,11 +43,16 @@
     "attacks": [
       {
         "name": "Topaz Bolt",
-        "cost": ["Lightning", "Lightning", "Colorless"],
+        "cost": [
+          "Lightning",
+          "Lightning",
+          "Colorless"
+        ],
         "damage": 300
       }
     ],
-    "retreat_cost": 1
+    "retreat_cost": 1,
+    "is_tera": true
   },
   {
     "name": "Charmander",
@@ -58,12 +68,17 @@
     "attacks": [
       {
         "name": "Scratch",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 10
       },
       {
         "name": "Ember",
-        "cost": ["Fire", "Colorless"],
+        "cost": [
+          "Fire",
+          "Colorless"
+        ],
         "damage": 30
       }
     ],
@@ -83,7 +98,10 @@
     "attacks": [
       {
         "name": "Slash",
-        "cost": ["Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 40
       }
     ],
@@ -108,11 +126,15 @@
     "attacks": [
       {
         "name": "Burning Darkness",
-        "cost": ["Fire", "Fire"],
+        "cost": [
+          "Fire",
+          "Fire"
+        ],
         "damage": 180
       }
     ],
-    "retreat_cost": 2
+    "retreat_cost": 2,
+    "is_tera": true
   },
   {
     "name": "Pidgey",
@@ -128,7 +150,9 @@
     "attacks": [
       {
         "name": "Gust",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 10
       }
     ],
@@ -148,7 +172,10 @@
     "attacks": [
       {
         "name": "Wing Attack",
-        "cost": ["Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 40
       }
     ],
@@ -173,7 +200,10 @@
     "attacks": [
       {
         "name": "Blistering Wind",
-        "cost": ["Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 120
       }
     ],
@@ -193,7 +223,9 @@
     "attacks": [
       {
         "name": "Bite",
-        "cost": ["Psychic"],
+        "cost": [
+          "Psychic"
+        ],
         "damage": 10
       }
     ],
@@ -218,7 +250,10 @@
     "attacks": [
       {
         "name": "Dragon Headbutt",
-        "cost": ["Fire", "Psychic"],
+        "cost": [
+          "Fire",
+          "Psychic"
+        ],
         "damage": 70
       }
     ],
@@ -238,12 +273,16 @@
     "attacks": [
       {
         "name": "Phantom Dive",
-        "cost": ["Fire", "Psychic"],
+        "cost": [
+          "Fire",
+          "Psychic"
+        ],
         "damage": 200,
         "bench_damage": 60
       }
     ],
-    "retreat_cost": 1
+    "retreat_cost": 1,
+    "is_tera": true
   },
   {
     "name": "Teal Mask Ogerpon ex",
@@ -264,11 +303,16 @@
     "attacks": [
       {
         "name": "Myriad Leaf Shower",
-        "cost": ["Grass", "Colorless", "Colorless"],
+        "cost": [
+          "Grass",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 140
       }
     ],
-    "retreat_cost": 1
+    "retreat_cost": 1,
+    "is_tera": true
   },
   {
     "name": "Raging Bolt ex",
@@ -285,17 +329,23 @@
     "attacks": [
       {
         "name": "Bursting Roar",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 0
       },
       {
         "name": "Bellowing Thunder",
-        "cost": ["Lightning", "Fighting"],
+        "cost": [
+          "Lightning",
+          "Fighting"
+        ],
         "damage": 70,
         "damage_multiplier": "energy_discard"
       }
     ],
-    "retreat_cost": 3
+    "retreat_cost": 3,
+    "is_ancient": true
   },
   {
     "name": "Miraidon ex",
@@ -316,7 +366,11 @@
     "attacks": [
       {
         "name": "Photon Blaster",
-        "cost": ["Lightning", "Lightning", "Colorless"],
+        "cost": [
+          "Lightning",
+          "Lightning",
+          "Colorless"
+        ],
         "damage": 220
       }
     ],
@@ -337,12 +391,21 @@
     "attacks": [
       {
         "name": "Arm Press",
-        "cost": ["Lightning", "Lightning", "Colorless"],
+        "cost": [
+          "Lightning",
+          "Lightning",
+          "Colorless"
+        ],
         "damage": 160
       },
       {
         "name": "Amp You Very Much",
-        "cost": ["Lightning", "Colorless", "Colorless", "Colorless"],
+        "cost": [
+          "Lightning",
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 120,
         "extra_prizes": 1
       }
@@ -561,7 +624,9 @@
     "attacks": [
       {
         "name": "Memory Skip",
-        "cost": ["Psychic"],
+        "cost": [
+          "Psychic"
+        ],
         "damage": 10
       }
     ],
@@ -586,7 +651,10 @@
     "attacks": [
       {
         "name": "Slap",
-        "cost": ["Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 30
       }
     ],
@@ -611,7 +679,11 @@
     "attacks": [
       {
         "name": "Miracle Force",
-        "cost": ["Psychic", "Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 190,
         "cures_conditions": true
       }
@@ -632,7 +704,10 @@
     "attacks": [
       {
         "name": "Balloon Blast",
-        "cost": ["Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 30,
         "scaling_type": "damage_counters"
       }
@@ -654,7 +729,10 @@
     "attacks": [
       {
         "name": "Roaring Scream",
-        "cost": ["Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 20,
         "scaling_type": "damage_counters",
         "target_any": true
@@ -676,7 +754,9 @@
     "attacks": [
       {
         "name": "Peck",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 10
       }
     ],
@@ -701,7 +781,11 @@
     "attacks": [
       {
         "name": "Speed Wing",
-        "cost": ["Colorless", "Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 60
       }
     ],
@@ -722,13 +806,20 @@
     "attacks": [
       {
         "name": "Unified Barrage",
-        "cost": ["Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 30,
         "scaling_type": "bench_count"
       },
       {
         "name": "Crown Opal",
-        "cost": ["Grass", "Water", "Lightning"],
+        "cost": [
+          "Grass",
+          "Water",
+          "Lightning"
+        ],
         "damage": 180
       }
     ],
@@ -759,7 +850,10 @@
     "attacks": [
       {
         "name": "Irritating Poison",
-        "cost": ["Darkness", "Darkness"],
+        "cost": [
+          "Darkness",
+          "Darkness"
+        ],
         "damage": 60,
         "inflicts_condition": "Poisoned",
         "poison_damage": 50
@@ -786,7 +880,11 @@
     "attacks": [
       {
         "name": "Cruel Arrow",
-        "cost": ["Colorless", "Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 100,
         "target_any": true
       }
@@ -812,7 +910,10 @@
     "attacks": [
       {
         "name": "Mind Bend",
-        "cost": ["Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 60,
         "inflicts_condition": "Confused"
       }
@@ -839,7 +940,11 @@
     "attacks": [
       {
         "name": "Rampaging Hammer",
-        "cost": ["Darkness", "Darkness", "Colorless"],
+        "cost": [
+          "Darkness",
+          "Darkness",
+          "Colorless"
+        ],
         "damage": 120
       }
     ],
@@ -870,7 +975,9 @@
     "attacks": [
       {
         "name": "Collect",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 0,
         "draw_count": 1
       }
@@ -896,7 +1003,9 @@
     "attacks": [
       {
         "name": "Make It Rain",
-        "cost": ["Metal"],
+        "cost": [
+          "Metal"
+        ],
         "damage": 50,
         "scaling_type": "discard_energy_from_hand",
         "scaling_multiplier": 50
@@ -918,7 +1027,9 @@
     "attacks": [
       {
         "name": "Ember",
-        "cost": ["Fire"],
+        "cost": [
+          "Fire"
+        ],
         "damage": 20
       }
     ],
@@ -939,7 +1050,9 @@
     "attacks": [
       {
         "name": "Abyssal Flames",
-        "cost": ["Fire"],
+        "cost": [
+          "Fire"
+        ],
         "damage": 30,
         "base_damage": 30,
         "scaling_type": "discard_energy_count",
@@ -947,7 +1060,11 @@
       },
       {
         "name": "Amethyst Rage",
-        "cost": ["Fire", "Colorless", "Colorless"],
+        "cost": [
+          "Fire",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 280,
         "discard_all_energy": true
       }
@@ -968,7 +1085,10 @@
     "attacks": [
       {
         "name": "Metal Claw",
-        "cost": ["Metal", "Colorless"],
+        "cost": [
+          "Metal",
+          "Colorless"
+        ],
         "damage": 50
       }
     ],
@@ -993,7 +1113,11 @@
     "attacks": [
       {
         "name": "Iron Blaster",
-        "cost": ["Metal", "Metal", "Colorless"],
+        "cost": [
+          "Metal",
+          "Metal",
+          "Colorless"
+        ],
         "damage": 220
       }
     ],
@@ -1025,7 +1149,10 @@
     "card_type": "Trainer",
     "trainer_type": "Item",
     "is_ace_spec": true,
-    "inflicts_conditions": ["Burned", "Confused"],
+    "inflicts_conditions": [
+      "Burned",
+      "Confused"
+    ],
     "effect_description": "ACE SPEC: Your opponent's Active Pokémon is now Burned and Confused."
   },
   {
@@ -1051,6 +1178,8 @@
   {
     "name": "Luminous Energy",
     "card_type": "Energy",
+    "energy_type": "Special",
+    "element": "Colorless",
     "is_special": true,
     "energy_units": 1,
     "is_rainbow": true,
@@ -1075,12 +1204,17 @@
     "attacks": [
       {
         "name": "Demolish",
-        "cost": ["Fighting", "Colorless", "Colorless"],
+        "cost": [
+          "Fighting",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 140,
         "shred": true
       }
     ],
-    "retreat_cost": 1
+    "retreat_cost": 1,
+    "is_tera": true
   },
   {
     "name": "Bloodmoon Ursaluna ex",
@@ -1101,7 +1235,13 @@
     "attacks": [
       {
         "name": "Blood Moon",
-        "cost": ["Colorless", "Colorless", "Colorless", "Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 240
       }
     ],
@@ -1121,7 +1261,9 @@
     "attacks": [
       {
         "name": "Rollout",
-        "cost": ["Grass"],
+        "cost": [
+          "Grass"
+        ],
         "damage": 10
       }
     ],
@@ -1146,7 +1288,9 @@
     "attacks": [
       {
         "name": "Do the Wave",
-        "cost": ["Grass"],
+        "cost": [
+          "Grass"
+        ],
         "damage": 100
       }
     ],
@@ -1172,7 +1316,9 @@
     "attacks": [
       {
         "name": "Collect",
-        "cost": ["Psychic"],
+        "cost": [
+          "Psychic"
+        ],
         "damage": 0
       }
     ],
@@ -1197,7 +1343,10 @@
     "attacks": [
       {
         "name": "Will-O-Wisp",
-        "cost": ["Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 40
       }
     ],
@@ -1222,7 +1371,11 @@
     "attacks": [
       {
         "name": "Shadow Bind",
-        "cost": ["Psychic", "Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 150
       }
     ],
@@ -1242,7 +1395,9 @@
     "attacks": [
       {
         "name": "Splash",
-        "cost": ["Water"],
+        "cost": [
+          "Water"
+        ],
         "damage": 10
       }
     ],
@@ -1267,7 +1422,11 @@
     "attacks": [
       {
         "name": "Hypno Splash",
-        "cost": ["Water", "Colorless", "Colorless"],
+        "cost": [
+          "Water",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 160
       }
     ],
@@ -1292,7 +1451,11 @@
     "attacks": [
       {
         "name": "Infinity Blade",
-        "cost": ["Psychic", "Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 200
       }
     ],
@@ -1317,7 +1480,11 @@
     "attacks": [
       {
         "name": "Boundless Headbutt",
-        "cost": ["Colorless", "Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 130
       }
     ],
@@ -1337,7 +1504,9 @@
     "attacks": [
       {
         "name": "Chilling Breath",
-        "cost": ["Water"],
+        "cost": [
+          "Water"
+        ],
         "damage": 10
       }
     ],
@@ -1362,7 +1531,10 @@
     "attacks": [
       {
         "name": "Frost Smash",
-        "cost": ["Water", "Colorless"],
+        "cost": [
+          "Water",
+          "Colorless"
+        ],
         "damage": 60
       }
     ],
@@ -1376,19 +1548,6 @@
     "effect_description": "ACE SPEC: When the Tera Pokémon this card is attached to uses an attack, that attack costs 1 less Energy of any type."
   },
   {
-    "name": "Secret Box",
-    "card_type": "Trainer",
-    "trainer_type": "Item",
-    "is_ace_spec": true,
-    "effect_description": "ACE SPEC: You can use this card only if you discard 3 other cards from your hand. Search your deck for an Item card, a Tool card, a Supporter card, and a Stadium card, reveal them, and put them into your hand."
-  },
-  {
-    "name": "Bravery Charm",
-    "card_type": "Trainer",
-    "trainer_type": "Tool",
-    "effect_description": "The Basic Pokémon this card is attached to gets +50 HP."
-  },
-  {
     "name": "Lillie's Clefairy ex",
     "card_type": "Pokemon",
     "stage": "Basic",
@@ -1399,16 +1558,22 @@
     "hp": 190,
     "prize_yield": 2,
     "is_rule_box": true,
+    "tag": "Lillie",
     "ability": {
-      "name": "Fairy Chorus",
+      "name": "Fairy Zone",
       "type": "passive",
-      "description": "Each of your Benched Pokémon that has Energy attached to it can attack as if it had 1 additional Energy attached."
+      "description": "The Weakness of each of your opponent's Dragon Pokémon in play is now Psychic (×2)."
     },
     "attacks": [
       {
-        "name": "Full Moon Burst",
-        "cost": ["Psychic", "Colorless", "Colorless"],
-        "damage": 180
+        "name": "Full Moon Rondo",
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
+        "damage": 20,
+        "scaling_type": "total_bench_count",
+        "scaling_multiplier": 20
       }
     ],
     "retreat_cost": 1
@@ -1421,14 +1586,25 @@
     "element": "Colorless",
     "weakness": "Fighting",
     "resistance": null,
-    "hp": 240,
-    "prize_yield": 2,
+    "hp": 300,
+    "prize_yield": 3,
     "is_rule_box": true,
+    "tag": "Mega",
+    "ability": {
+      "name": "Run Errand",
+      "type": "activated",
+      "description": "Once during your turn, if this Pokémon is in the Active Spot, you may draw 2 cards."
+    },
     "attacks": [
       {
-        "name": "Parental Beatdown",
-        "cost": ["Colorless", "Colorless", "Colorless"],
-        "damage": 180
+        "name": "Rapid-Fire Combo",
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 200,
+        "coin_flip_bonus": 50
       }
     ],
     "retreat_cost": 3
@@ -1441,19 +1617,24 @@
     "element": "Colorless",
     "weakness": "Fighting",
     "resistance": null,
-    "hp": 160,
+    "hp": 170,
     "prize_yield": 2,
     "is_rule_box": true,
     "ability": {
-      "name": "Pay Day Scheme",
-      "type": "activated",
-      "description": "Once during your turn, you may draw cards until you have 5 in your hand."
+      "name": "Last-Ditch Catch",
+      "type": "on_bench_play",
+      "description": "When you play this Pokémon from your hand onto your Bench during your turn, you may search your deck for a Supporter card, reveal it, and put it into your hand."
     },
     "attacks": [
       {
-        "name": "Fury Swipes",
-        "cost": ["Colorless", "Colorless"],
-        "damage": 60
+        "name": "Tuck Tail",
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 60,
+        "bounce_self": true
       }
     ],
     "retreat_cost": 1
@@ -1473,12 +1654,18 @@
     "attacks": [
       {
         "name": "Sobbing",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 20
       },
       {
         "name": "Torrential Pump",
-        "cost": ["Water", "Colorless", "Colorless"],
+        "cost": [
+          "Water",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 100,
         "bench_damage": 120
       }
@@ -1499,7 +1686,11 @@
     "attacks": [
       {
         "name": "Kaiser Tackle",
-        "cost": ["Fighting", "Fighting", "Colorless"],
+        "cost": [
+          "Fighting",
+          "Fighting",
+          "Colorless"
+        ],
         "damage": 280
       }
     ],
@@ -1519,7 +1710,10 @@
     "attacks": [
       {
         "name": "Fire Wing",
-        "cost": ["Fire", "Colorless"],
+        "cost": [
+          "Fire",
+          "Colorless"
+        ],
         "damage": 90
       }
     ],
@@ -1539,7 +1733,10 @@
     "attacks": [
       {
         "name": "Icicle Missile",
-        "cost": ["Water", "Colorless"],
+        "cost": [
+          "Water",
+          "Colorless"
+        ],
         "damage": 80
       }
     ],
@@ -1579,7 +1776,9 @@
     "name": "Lillie's Pearl",
     "card_type": "Trainer",
     "trainer_type": "Tool",
-    "effect_description": "The Pokémon this card is attached to takes 30 less damage from attacks from your opponent's Pokémon."
+    "tool_prize_reduction": 1,
+    "tool_condition": "Lillie",
+    "effect_description": "If the Lillie's Pokémon this card is attached to is Knocked Out by damage from an attack from your opponent's Pokémon, that player takes 1 fewer Prize card."
   },
   {
     "name": "N's Zorua",
@@ -1592,10 +1791,13 @@
     "hp": 70,
     "prize_yield": 1,
     "is_rule_box": false,
+    "tag": "N",
     "attacks": [
       {
         "name": "Scratch",
-        "cost": ["Darkness"],
+        "cost": [
+          "Darkness"
+        ],
         "damage": 20
       }
     ],
@@ -1612,16 +1814,21 @@
     "hp": 280,
     "prize_yield": 2,
     "is_rule_box": true,
+    "tag": "N",
     "ability": {
-      "name": "Night Joker",
-      "type": "passive",
-      "description": "This Pokémon can use the attacks of any Pokémon in your discard pile that has N in its name."
+      "name": "Trade",
+      "type": "activated",
+      "description": "Once during your turn, you may discard a card from your hand in order to use this Ability. If you do, draw 2 cards."
     },
     "attacks": [
       {
-        "name": "Night Slash",
-        "cost": ["Darkness", "Darkness", "Colorless"],
-        "damage": 180
+        "name": "Night Joker",
+        "cost": [
+          "Darkness",
+          "Darkness"
+        ],
+        "damage": 0,
+        "effect": "copy_benched_n_attack"
       }
     ],
     "retreat_cost": 2
@@ -1640,7 +1847,9 @@
     "attacks": [
       {
         "name": "Teleportation",
-        "cost": ["Psychic"],
+        "cost": [
+          "Psychic"
+        ],
         "damage": 10
       }
     ],
@@ -1657,10 +1866,19 @@
     "hp": 80,
     "prize_yield": 1,
     "is_rule_box": false,
+    "ability": {
+      "name": "Psychic Draw",
+      "type": "on_evolve",
+      "draw_count": 2,
+      "description": "When you play this Pokémon from your hand to evolve 1 of your Pokémon during your turn, you may draw 2 cards."
+    },
     "attacks": [
       {
         "name": "Psybeam",
-        "cost": ["Psychic", "Colorless"],
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 50
       }
     ],
@@ -1678,16 +1896,21 @@
     "prize_yield": 1,
     "is_rule_box": false,
     "ability": {
-      "name": "Dimensional Hand",
-      "type": "passive",
-      "description": "This Pokémon can use its attacks even while on the Bench."
+      "name": "Psychic Draw",
+      "type": "on_evolve",
+      "draw_count": 3,
+      "description": "When you play this Pokémon from your hand to evolve 1 of your Pokémon during your turn, you may draw 3 cards."
     },
     "attacks": [
       {
-        "name": "Mind Jack",
-        "cost": ["Psychic", "Psychic"],
-        "damage": 90,
-        "bonus_damage_per_benched_opp": 30
+        "name": "Powerful Hand",
+        "cost": [
+          "Psychic"
+        ],
+        "damage": 20,
+        "scaling_type": "hand_size",
+        "scaling_multiplier": 20,
+        "is_damage_counters": true
       }
     ],
     "retreat_cost": 1
@@ -1706,7 +1929,9 @@
     "attacks": [
       {
         "name": "Dig Deep",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 0
       }
     ],
@@ -1731,7 +1956,11 @@
     "attacks": [
       {
         "name": "Land Crush",
-        "cost": ["Colorless", "Colorless", "Colorless"],
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 90
       }
     ],
@@ -1751,7 +1980,9 @@
     "attacks": [
       {
         "name": "Yawn",
-        "cost": ["Colorless"],
+        "cost": [
+          "Colorless"
+        ],
         "damage": 0
       }
     ],
@@ -1771,17 +2002,24 @@
     "attacks": [
       {
         "name": "Seek Inspiration",
-        "cost": ["Psychic"],
+        "cost": [
+          "Psychic",
+          "Colorless"
+        ],
         "damage": 0,
-        "effect": "Discard top card of deck; if it is a Pokémon, use one of its attacks."
+        "effect": "seek_inspiration"
       },
       {
-        "name": "Wise Headbutt",
-        "cost": ["Psychic", "Colorless"],
-        "damage": 130
+        "name": "Super Psy Bolt",
+        "cost": [
+          "Psychic",
+          "Psychic",
+          "Colorless"
+        ],
+        "damage": 120
       }
     ],
-    "retreat_cost": 2
+    "retreat_cost": 3
   },
   {
     "name": "Drilbur",
@@ -1797,7 +2035,9 @@
     "attacks": [
       {
         "name": "Scratch",
-        "cost": ["Metal"],
+        "cost": [
+          "Metal"
+        ],
         "damage": 20
       }
     ],
@@ -1811,17 +2051,33 @@
     "element": "Metal",
     "weakness": "Fire",
     "resistance": "Grass",
-    "hp": 280,
-    "prize_yield": 2,
+    "hp": 340,
+    "prize_yield": 3,
     "is_rule_box": true,
+    "tag": "Mega",
     "attacks": [
       {
-        "name": "Giga Drill Breaker",
-        "cost": ["Metal", "Metal", "Colorless"],
-        "damage": 260
+        "name": "Undermine",
+        "cost": [
+          "Metal",
+          "Metal"
+        ],
+        "damage": 90,
+        "mill_count": 2
+      },
+      {
+        "name": "Maximum Drilling",
+        "cost": [
+          "Metal",
+          "Metal",
+          "Metal"
+        ],
+        "damage": 200,
+        "extra_energy_threshold": 5,
+        "extra_energy_bonus": 130
       }
     ],
-    "retreat_cost": 3
+    "retreat_cost": 4
   },
   {
     "name": "Beldum",
@@ -1837,7 +2093,9 @@
     "attacks": [
       {
         "name": "Magnetic Lift",
-        "cost": ["Metal"],
+        "cost": [
+          "Metal"
+        ],
         "damage": 10
       }
     ],
@@ -1862,7 +2120,11 @@
     "attacks": [
       {
         "name": "Beam",
-        "cost": ["Metal", "Colorless", "Colorless"],
+        "cost": [
+          "Metal",
+          "Colorless",
+          "Colorless"
+        ],
         "damage": 60
       }
     ],
@@ -1882,7 +2144,9 @@
     "attacks": [
       {
         "name": "Bug Bite",
-        "cost": ["Grass"],
+        "cost": [
+          "Grass"
+        ],
         "damage": 20
       }
     ],
@@ -1896,21 +2160,269 @@
     "element": "Grass",
     "weakness": "Fire",
     "resistance": null,
-    "hp": 140,
+    "hp": 150,
     "prize_yield": 1,
     "is_rule_box": false,
     "ability": {
-      "name": "Solid Rock",
+      "name": "Mysterious Rock Inn",
       "type": "passive",
-      "description": "This Pokémon takes 30 less damage from attacks from your opponent's Pokémon."
+      "description": "Prevent all damage done to this Pokémon by attacks from your opponent's Pokémon ex."
     },
     "attacks": [
       {
-        "name": "Crabhammer",
-        "cost": ["Grass", "Colorless", "Colorless"],
-        "damage": 130
+        "name": "Superb Scissors",
+        "cost": [
+          "Grass",
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 120,
+        "shred": true
+      }
+    ],
+    "retreat_cost": 3
+  },
+  {
+    "name": "N's Darumaka",
+    "card_type": "Pokemon",
+    "stage": "Basic",
+    "evolves_from": null,
+    "element": "Fire",
+    "weakness": "Water",
+    "resistance": null,
+    "hp": 80,
+    "prize_yield": 1,
+    "is_rule_box": false,
+    "tag": "N",
+    "attacks": [
+      {
+        "name": "Rolling Tackle",
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 20
       }
     ],
     "retreat_cost": 2
+  },
+  {
+    "name": "N's Darmanitan",
+    "card_type": "Pokemon",
+    "stage": "Stage 1",
+    "evolves_from": "N's Darumaka",
+    "element": "Fire",
+    "weakness": "Water",
+    "resistance": null,
+    "hp": 140,
+    "prize_yield": 1,
+    "is_rule_box": false,
+    "tag": "N",
+    "attacks": [
+      {
+        "name": "Back Draft",
+        "cost": [
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 30,
+        "scaling_type": "opp_discard_basic_energy",
+        "scaling_multiplier": 30
+      },
+      {
+        "name": "Flamebody Cannon",
+        "cost": [
+          "Fire",
+          "Fire",
+          "Colorless"
+        ],
+        "damage": 90,
+        "bench_damage": 90,
+        "discard_all_energy": true
+      }
+    ],
+    "retreat_cost": 3
+  },
+  {
+    "name": "N's Reshiram",
+    "card_type": "Pokemon",
+    "stage": "Basic",
+    "evolves_from": null,
+    "element": "Dragon",
+    "weakness": null,
+    "resistance": null,
+    "hp": 130,
+    "prize_yield": 1,
+    "is_rule_box": false,
+    "tag": "N",
+    "attacks": [
+      {
+        "name": "Powerful Rage",
+        "cost": [
+          "Fire",
+          "Lightning"
+        ],
+        "damage": 20,
+        "scaling_type": "damage_counters"
+      },
+      {
+        "name": "Virtuous Flame",
+        "cost": [
+          "Fire",
+          "Fire",
+          "Lightning",
+          "Colorless"
+        ],
+        "damage": 170
+      }
+    ],
+    "retreat_cost": 2
+  },
+  {
+    "name": "Kyurem",
+    "card_type": "Pokemon",
+    "stage": "Basic",
+    "evolves_from": null,
+    "element": "Dragon",
+    "weakness": null,
+    "resistance": null,
+    "hp": 130,
+    "prize_yield": 1,
+    "is_rule_box": false,
+    "attacks": [
+      {
+        "name": "Trifrost",
+        "cost": [
+          "Water",
+          "Water",
+          "Metal",
+          "Metal",
+          "Colorless"
+        ],
+        "damage": 110,
+        "multi_target_count": 3,
+        "discard_all_energy": true
+      }
+    ],
+    "retreat_cost": 2
+  },
+  {
+    "name": "Conkeldurr",
+    "card_type": "Pokemon",
+    "stage": "Stage 2",
+    "evolves_from": "Gurdurr",
+    "element": "Fighting",
+    "weakness": "Psychic",
+    "resistance": null,
+    "hp": 180,
+    "prize_yield": 1,
+    "is_rule_box": false,
+    "attacks": [
+      {
+        "name": "Gutsy Swing",
+        "cost": [
+          "Fighting",
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 250
+      }
+    ],
+    "retreat_cost": 3
+  },
+  {
+    "name": "Regigigas",
+    "card_type": "Pokemon",
+    "stage": "Basic",
+    "evolves_from": null,
+    "element": "Colorless",
+    "weakness": "Fighting",
+    "resistance": null,
+    "hp": 160,
+    "prize_yield": 1,
+    "is_rule_box": false,
+    "attacks": [
+      {
+        "name": "Jewel Break",
+        "cost": [
+          "Colorless",
+          "Colorless",
+          "Colorless",
+          "Colorless"
+        ],
+        "damage": 100,
+        "bonus_vs_tera": 230
+      }
+    ],
+    "retreat_cost": 4
+  },
+  {
+    "name": "Squawkabilly ex",
+    "card_type": "Pokemon",
+    "stage": "Basic",
+    "evolves_from": null,
+    "element": "Colorless",
+    "weakness": "Lightning",
+    "resistance": "Fighting",
+    "hp": 160,
+    "prize_yield": 2,
+    "is_rule_box": true,
+    "ability": {
+      "name": "Squawk and Seize",
+      "type": "activated",
+      "description": "Once during your first turn, you may discard your hand and draw 6 cards."
+    },
+    "attacks": [
+      {
+        "name": "Motivate",
+        "cost": [
+          "Colorless"
+        ],
+        "damage": 20
+      }
+    ],
+    "retreat_cost": 1
+  },
+  {
+    "name": "Academy at Night",
+    "card_type": "Trainer",
+    "trainer_type": "Stadium",
+    "effect_description": "Once during each player's turn, that player may put a card from their hand on top of their deck."
+  },
+  {
+    "name": "Arven",
+    "card_type": "Trainer",
+    "trainer_type": "Supporter",
+    "effect_description": "Search your deck for an Item card and a Pokémon Tool card, reveal them, and put them into your hand. Then, shuffle your deck."
+  },
+  {
+    "name": "Lillie's Determination",
+    "card_type": "Trainer",
+    "trainer_type": "Supporter",
+    "effect_description": "Shuffle your hand into your deck. Then, draw 6 cards. If you have exactly 6 Prize cards remaining, draw 8 cards instead."
+  },
+  {
+    "name": "Lana's Aid",
+    "card_type": "Trainer",
+    "trainer_type": "Supporter",
+    "effect_description": "Put up to 3 in any combination of Pokémon that don't have a Rule Box and Basic Energy cards from your discard pile into your hand."
+  },
+  {
+    "name": "Max Rod",
+    "card_type": "Trainer",
+    "trainer_type": "Item",
+    "is_ace_spec": true,
+    "effect_description": "ACE SPEC: Put up to 5 in any combination of Pokémon and Basic Energy cards from your discard pile into your hand."
+  },
+  {
+    "name": "Reversal Energy",
+    "card_type": "Energy",
+    "energy_type": "Special",
+    "element": "Colorless",
+    "is_special": true,
+    "energy_units": 1,
+    "is_reversal": true,
+    "effect_description": "Provides 1 Colorless Energy. If you have more Prize cards remaining than your opponent and the Pokémon this card is attached to is an Evolution Pokémon without a Rule Box, provides 3 Energy of every type."
   }
 ]

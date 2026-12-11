@@ -681,6 +681,243 @@ class TestEngineMechanics(unittest.TestCase):
         self.assertIn("results_matrix", res)
         self.assertEqual(len(res["ranked_decks"]), 2)
 
+    # --- 2026 WORLDS & ENGINE AUDIT REGRESSION TESTS ---
+
+    def test_setup_game_prize_cards_not_duplicated_into_hand(self):
+        """Regression test: setup_game must draw 6 Prize cards from deck WITHOUT duplicating them into hand."""
+        deck = game_engine_module.STANDARD_ARCHETYPES["Dragapult ex"]
+        p1 = Player("P1", deck, self.factory)
+        p2 = Player("P2", deck, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        for p in (p1, p2):
+            self.assertEqual(len(p.prize_cards), 6)
+            in_play = (1 if p.active_pokemon else 0) + len(p.bench)
+            total = len(p.deck) + len(p.hand) + len(p.prize_cards) + in_play
+            self.assertEqual(total, 60)
+            # Ensure zero shared object references between hand and prize cards
+            hand_ids = {id(c) for c in p.hand}
+            prize_ids = {id(c) for c in p.prize_cards}
+            self.assertEqual(len(hand_ids & prize_ids), 0)
+
+    def test_switch_turns_preserves_ko_flag_for_unfair_stamp_and_fezandipiti(self):
+        """Regression test: P2's pokemon_ko_last_turn must persist into P2's turn after P1 takes a KO."""
+        p1 = Player("P1", ["Charizard ex"] * 20 + ["Charmander"] * 10, self.factory)
+        p2 = Player("P2", ["Charmander"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        p1.active_pokemon = self.factory.create_card("Charizard ex")
+        p1.active_pokemon.attached_energy = [self.factory.create_card("Fire Energy")] * 2
+        p2.active_pokemon = self.factory.create_card("Charmander")
+        p2.bench = [self.factory.create_card("Fezandipiti ex")]
+        p2.hand = [self.factory.create_card("Unfair Stamp")]
+
+        game._handle_attack(0, verbose=False)
+        self.assertTrue(p2.pokemon_ko_last_turn)
+
+        # Switch to P2's turn: P2 MUST still have pokemon_ko_last_turn == True!
+        game.switch_turns(verbose=False)
+        self.assertEqual(game.get_active_player(), p2)
+        self.assertTrue(p2.pokemon_ko_last_turn)
+        moves = game.get_legal_moves()
+        self.assertIn(('play_item', 0), moves)
+        self.assertTrue(any(m[0] == 'use_pokemon_ability' and m[2] == 'Flip the Script' for m in moves))
+
+        # After P2 ends turn, P2's flag clears
+        game.switch_turns(verbose=False)
+        self.assertFalse(p2.pokemon_ko_last_turn)
+
+    def test_rare_candy_strict_evolution_line(self):
+        """Regression test: Rare Candy must NOT evolve Pidgey into Charizard ex."""
+        p1 = Player("P1", ["Pidgey"] * 30, self.factory)
+        p2 = Player("P2", ["Pikachu"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+        game.turn_number = 2
+        p1.turns_taken = 1
+
+        pidgey = self.factory.create_card("Pidgey")
+        pidgey.turn_played = 0
+        p1.active_pokemon = pidgey
+        p1.bench = []
+        p1.hand = [self.factory.create_card("Rare Candy"), self.factory.create_card("Charizard ex")]
+
+        # Illegal: Pidgey cannot evolve into Charizard ex
+        self.assertNotIn(('play_item', 0), game.get_legal_moves())
+
+        # Legal: Charmander CAN evolve into Charizard ex
+        charmander = self.factory.create_card("Charmander")
+        charmander.turn_played = 0
+        p1.active_pokemon = charmander
+        self.assertIn(('play_item', 0), game.get_legal_moves())
+
+    def test_burning_darkness_opponent_prizes_and_resistance(self):
+        """Verify Burning Darkness scales off OPPONENT prizes taken, and Resistance applies -30."""
+        p1 = Player("P1", ["Charmander"] * 30, self.factory)
+        p2 = Player("P2", ["Pikachu"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        zard = self.factory.create_card("Charizard ex")
+        zard.attached_energy = [self.factory.create_card("Fire Energy")] * 2
+        p1.active_pokemon = zard
+        p2.active_pokemon = self.factory.create_card("Mega Excadrill ex")  # 340 HP, Fire weak -> wait use Drifloon/Terapagos
+        p2.active_pokemon = self.factory.create_card("Terapagos ex")  # 230 HP, Fighting weak, no Fire resistance
+
+        # Opponent took 2 prizes (4 remaining), Player took 0 prizes (6 remaining)
+        p2.prize_cards = p2.prize_cards[:4]
+        dmg = game.estimate_attack_damage(zard, p2.active_pokemon, zard.attacks[0], p1, p2)
+        self.assertEqual(dmg, 180 + 30 * 2)  # 240!
+
+        # Test Resistance (-30): Fighting attacker vs Psychic defender (Fighting resistance -30)
+        koraidon = self.factory.create_card("Koraidon ex")  # Fighting, 280 dmg
+        gardevoir = self.factory.create_card("Gardevoir ex")  # Resistance Fighting (-30)
+        p1.active_pokemon = koraidon
+        p2.active_pokemon = gardevoir
+        self.assertEqual(game.estimate_attack_damage(koraidon, gardevoir, koraidon.attacks[0], p1, p2), 250)
+
+    def test_lillies_clefairy_fairy_zone_and_lillies_pearl(self):
+        """Verify Fairy Zone forces Dragon Pokémon Weak to Psychic (×2) and Lillie's Pearl reduces prizes by 1."""
+        p1 = Player("P1", ["Lillie's Clefairy ex"] * 4 + ["Psychic Energy"] * 26, self.factory)
+        p2 = Player("P2", ["Dragapult ex"] * 4 + ["Dreepy"] * 26, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        clefairy = self.factory.create_card("Lillie's Clefairy ex")
+        clefairy.attached_energy = [self.factory.create_card("Psychic Energy"), self.factory.create_card("Grass Energy")]
+        clefairy.attached_tool = self.factory.create_card("Lillie's Pearl")
+        p1.active_pokemon = clefairy
+        p1.bench = [self.factory.create_card("Teal Mask Ogerpon ex")] * 4
+
+        dragapult = self.factory.create_card("Dragapult ex")  # Dragon, 320 HP, no printed weakness
+        p2.active_pokemon = dragapult
+        p2.bench = [self.factory.create_card("Drakloak")] * 4
+
+        # Full Moon Rondo: 20 + 20 * (4 + 4) = 180 -> Fairy Zone Psychic ×2 -> 360 dmg (OHKOs 320 HP Dragapult ex!)
+        est = game.estimate_attack_damage(clefairy, dragapult, clefairy.attacks[0], p1, p2)
+        self.assertEqual(est, 360)
+
+        # Now test Lillie's Pearl: if Dragapult KOs Lillie's Clefairy ex (190 HP), P2 takes 2 - 1 = 1 Prize!
+        game.active_player_index = 1
+        dragapult.attached_energy = [self.factory.create_card("Fire Energy"), self.factory.create_card("Psychic Energy")]
+        p2_prizes_before = len(p2.prize_cards)
+        game._handle_attack(0, verbose=False)
+        self.assertEqual(len(p2.prize_cards), p2_prizes_before - 1)
+
+    def test_crustle_mysterious_rock_inn_and_alakazam_powerful_hand(self):
+        """Verify Crustle blocks Pokémon ex attacks, while Alakazam Powerful Hand (non-ex damage counters) hits through."""
+        p1 = Player("P1", ["Dragapult ex"] * 4 + ["Dreepy"] * 26, self.factory)
+        p2 = Player("P2", ["Dwebble"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        p1.active_pokemon = self.factory.create_card("Dragapult ex")
+        p2.active_pokemon = self.factory.create_card("Crustle")
+
+        # Dragapult ex (Pokémon ex) deals 0 damage to Crustle!
+        self.assertEqual(game.estimate_attack_damage(p1.active_pokemon, p2.active_pokemon, p1.active_pokemon.attacks[0], p1, p2), 0)
+
+        # Alakazam (non-ex, Powerful Hand = 20 × hand size) places 160 damage counters with 8 cards in hand!
+        alakazam = self.factory.create_card("Alakazam")
+        p1.active_pokemon = alakazam
+        p1.hand = [self.factory.create_card("Psychic Energy")] * 8
+        self.assertEqual(game.estimate_attack_damage(alakazam, p2.active_pokemon, alakazam.attacks[0], p1, p2), 160)
+
+    def test_worlds_2026_engines_zoroark_slowking_excadrill_metang_dudunsparce(self):
+        """Verify N's Zoroark Night Joker, Slowking Seek Inspiration + Academy at Night, Mega Excadrill 3-Prize, Metang, Dudunsparce."""
+        p1 = Player("P1", ["Slowpoke"] * 30, self.factory)
+        p2 = Player("P2", ["Drilbur"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        # 1. Slowking + Academy at Night + Conkeldurr (250 dmg)
+        slowking = self.factory.create_card("Slowking")
+        slowking.attached_energy = [self.factory.create_card("Psychic Energy"), self.factory.create_card("Jet Energy")]
+        p1.active_pokemon = slowking
+        p1.hand = [self.factory.create_card("Conkeldurr")]
+        game.active_stadium = self.factory.create_card("Academy at Night")
+        p2.active_pokemon = self.factory.create_card("Mega Excadrill ex")  # 340 HP, 3 Prizes
+        p2.bench = [self.factory.create_card("Drilbur")]
+
+        game.handle_action(('use_stadium_ability',), verbose=False)
+        self.assertEqual(p1.deck[0].name, "Conkeldurr")
+        game._handle_attack(0, verbose=False)
+        self.assertEqual(p2.active_pokemon.damage_counters, 250)
+
+        # 2. Mega Excadrill ex KO awards 3 Prize cards!
+        p2.active_pokemon.apply_damage(90, verbose=False)
+        p1_prizes_before = len(p1.prize_cards)
+        game._handle_simultaneous_knockouts(0, verbose=False)
+        self.assertEqual(len(p1.prize_cards), p1_prizes_before - 3)
+
+        # 3. N's Zoroark ex Night Joker copies benched N's Reshiram Virtuous Flame (170)
+        zoroark = self.factory.create_card("N's Zoroark ex")
+        zoroark.attached_energy = [self.factory.create_card("Darkness Energy")] * 2
+        p1.active_pokemon = zoroark
+        p1.bench = [self.factory.create_card("N's Reshiram")]
+        p2.active_pokemon = self.factory.create_card("Charizard ex")
+        self.assertEqual(game.estimate_attack_damage(zoroark, p2.active_pokemon, zoroark.attacks[0], p1, p2), 170)
+
+        # 4. Dudunsparce Run Away Draw draws 3 and shuffles into deck
+        dudu = self.factory.create_card("Dudunsparce")
+        p1.bench = [dudu]
+        hand_before = len(p1.hand)
+        game.handle_action(('use_pokemon_ability', 1, 'Run Away Draw'), verbose=False)
+        self.assertEqual(len(p1.hand), hand_before + 3)
+        self.assertNotIn(dudu, p1.bench)
+
+    def test_milotic_cornerstone_crystal_skyliner_festival_froslass_dusknoir(self):
+        """Verify Milotic ex (Tera lock), Cornerstone Stance (Ability lock), Sparkling Crystal, Latias Skyliner, Dipplin Festival Lead, Froslass, Dusknoir."""
+        p1 = Player("P1", ["Dreepy"] * 30, self.factory)
+        p2 = Player("P2", ["Feebas"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+
+        dragapult = self.factory.create_card("Dragapult ex")  # Tera, NO Ability
+        milotic = self.factory.create_card("Milotic ex")
+        cornerstone = self.factory.create_card("Cornerstone Mask Ogerpon ex")
+
+        # Milotic blocks Tera Dragapult ex -> 0 dmg!
+        self.assertEqual(game.estimate_attack_damage(dragapult, milotic, dragapult.attacks[0], p1, p2), 0)
+        # Cornerstone does NOT block ability-less Dragapult ex -> 200 dmg!
+        self.assertEqual(game.estimate_attack_damage(dragapult, cornerstone, dragapult.attacks[0], p1, p2), 200)
+        # Cornerstone DOES block Ability-bearing Charizard ex -> 0 dmg!
+        zard = self.factory.create_card("Charizard ex")
+        self.assertEqual(game.estimate_attack_damage(zard, cornerstone, zard.attacks[0], p1, p2), 0)
+
+        # Sparkling Crystal discounts Tera Dragapult ex Phantom Dive from [Fire, Psychic] to just [Fire]
+        dragapult.attached_energy = [self.factory.create_card("Fire Energy")]
+        self.assertFalse(dragapult.can_afford(dragapult.attacks[0]['cost'], game, p1, "Phantom Dive"))
+        dragapult.attached_tool = self.factory.create_card("Sparkling Crystal")
+        self.assertTrue(dragapult.can_afford(dragapult.attacks[0]['cost'], game, p1, "Phantom Dive"))
+
+        # Latias ex Skyliner grants 0 retreat to Basic Pokémon
+        raging_bolt = self.factory.create_card("Raging Bolt ex")  # Retreat 3
+        p1.active_pokemon = raging_bolt
+        p1.bench = [self.factory.create_card("Latias ex")]
+        self.assertEqual(raging_bolt.get_effective_retreat_cost(p1), 0)
+
+        # Froslass Freezing Shroud deals 10 dmg on Checkup to Ability Pokémon (not Froslass)
+        froslass = self.factory.create_card("Froslass")
+        p1.bench.append(froslass)
+        p2.active_pokemon = self.factory.create_card("Pidgeot ex")  # Has Quick Search
+        game.pokemon_checkup(verbose=False)
+        self.assertEqual(p2.active_pokemon.damage_counters, 10)
+        self.assertEqual(froslass.damage_counters, 0)
+
+        # Dipplin Festival Lead allows attacking twice when Festival Grounds is in play
+        dipplin = self.factory.create_card("Dipplin")
+        dipplin.attached_energy = [self.factory.create_card("Grass Energy")]
+        p1.active_pokemon = dipplin
+        game.active_stadium = self.factory.create_card("Festival Grounds")
+        game.attacks_used_this_turn = 0
+        ended_first = game.handle_action(('attack', 0), verbose=False)
+        self.assertFalse(ended_first)  # May attack a second time!
+        ended_second = game.handle_action(('attack', 0), verbose=False)
+        self.assertTrue(ended_second)  # Second attack ends turn!
+
 
 if __name__ == '__main__':
     unittest.main()

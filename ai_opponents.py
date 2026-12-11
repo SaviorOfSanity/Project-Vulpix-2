@@ -25,28 +25,43 @@ class CasualAI(TurnBasedGreedyAI):
 class CompetitorAI(MCTSController):
     """
     Tier 2 - Competitor AI.
-    Tactical Information-Set MCTS with moderate lookahead (80-120 iterations).
-    Prioritizes evolution lines and attacking highest prize threats.
+    Multi-Determinization Information-Set MCTS with tactical lookahead.
     """
-    def __init__(self, iteration_limit: int = 100, simulation_depth: int = 10, exploration_constant: float = 1.414):
+    def __init__(
+        self,
+        iteration_limit: int = 80,
+        simulation_depth: int = 8,
+        exploration_constant: float = 1.414,
+        determinizations: int = 3
+    ):
         super().__init__(
             iteration_limit=iteration_limit,
             simulation_depth=simulation_depth,
-            exploration_constant=exploration_constant
+            exploration_constant=exploration_constant,
+            determinizations=determinizations,
+            verbose=False
         )
 
 
 class ChampionshipMasterAI(MCTSController):
     """
     Tier 3 - Championship Master AI.
-    Deep Information-Set MCTS (300+ iterations) with prize-map optimization,
-    hand disruption timing (Iono / Unfair Stamp), and bench management.
+    Deep Multi-Determinization ISMCTS (240+ iterations, 6 belief determinizations)
+    with prize-map optimization, hand disruption timing, and wall awareness.
     """
-    def __init__(self, iteration_limit: int = 300, simulation_depth: int = 16, exploration_constant: float = 1.25):
+    def __init__(
+        self,
+        iteration_limit: int = 240,
+        simulation_depth: int = 14,
+        exploration_constant: float = 1.25,
+        determinizations: int = 6
+    ):
         super().__init__(
             iteration_limit=iteration_limit,
             simulation_depth=simulation_depth,
-            exploration_constant=exploration_constant
+            exploration_constant=exploration_constant,
+            determinizations=determinizations,
+            verbose=False
         )
 
 

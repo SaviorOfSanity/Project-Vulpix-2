@@ -14,7 +14,7 @@ import unittest
 import threading
 import time
 import json
-import urllib.request
+import http.client
 from http.server import ThreadingHTTPServer
 
 from server import VulpixAPIHandler, PORT
@@ -28,7 +28,7 @@ class TestVulpixServerAPI(unittest.TestCase):
         cls.server = ThreadingHTTPServer(('127.0.0.1', TEST_PORT), VulpixAPIHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
-        time.sleep(0.3)
+        time.sleep(0.2)
 
     @classmethod
     def tearDownClass(cls):
@@ -36,20 +36,27 @@ class TestVulpixServerAPI(unittest.TestCase):
         cls.server.server_close()
 
     def _post(self, endpoint: str, payload: dict) -> dict:
-        url = f"http://127.0.0.1:{TEST_PORT}{endpoint}"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode('utf-8'),
-            headers={'Content-Type': 'application/json'}
-        )
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read().decode('utf-8'))
+        conn = http.client.HTTPConnection("127.0.0.1", TEST_PORT, timeout=30)
+        try:
+            body = json.dumps(payload).encode('utf-8')
+            conn.request("POST", endpoint, body=body, headers={'Content-Type': 'application/json'})
+            resp = conn.getresponse()
+            raw = resp.read().decode('utf-8')
+            self.assertEqual(resp.status, 200, f"POST {endpoint} returned {resp.status}: {raw}")
+            return json.loads(raw)
+        finally:
+            conn.close()
 
     def _get(self, endpoint: str) -> dict:
-        url = f"http://127.0.0.1:{TEST_PORT}{endpoint}"
-        req = urllib.request.Request(url)
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read().decode('utf-8'))
+        conn = http.client.HTTPConnection("127.0.0.1", TEST_PORT, timeout=30)
+        try:
+            conn.request("GET", endpoint)
+            resp = conn.getresponse()
+            raw = resp.read().decode('utf-8')
+            self.assertEqual(resp.status, 200, f"GET {endpoint} returned {resp.status}: {raw}")
+            return json.loads(raw)
+        finally:
+            conn.close()
 
     def test_get_archetypes(self):
         res = self._get('/api/archetypes')
@@ -67,6 +74,14 @@ class TestVulpixServerAPI(unittest.TestCase):
         self.assertEqual(len(res["decklist"]), 60)
         self.assertIn("Grand Tree", res["ptcgl_text"])
         self.assertIn("composition", res)
+
+    def test_get_cards_catalog(self):
+        res = self._get('/api/cards')
+        self.assertEqual(res["status"], "success")
+        self.assertGreaterEqual(res["total_cards"], 120)
+        self.assertIn("Lillie's Clefairy ex", res["pokemon"])
+        self.assertIn("Crustle", res["pokemon"])
+        self.assertIn("Sparkling Crystal", res["ace_specs"])
 
     def test_post_parse_deck(self):
         sample_ptcgl = (
@@ -87,19 +102,22 @@ class TestVulpixServerAPI(unittest.TestCase):
             "3 Iono\n"
             "2 Boss's Orders\n"
             "1 Counter Catcher\n"
-            "7 Fire Energy\n\n"
+            "5 Fire Energy\n\n"
             "Energy: 14\n"
             "14 Fire Energy"
         )
         res = self._post('/api/parse_deck', {"deck_text": sample_ptcgl})
         self.assertTrue(res["success"])
-        self.assertTrue(res["is_valid"])
+        self.assertTrue(res["is_valid"], f"Errors: {res.get('errors')}")
         self.assertEqual(res["total_cards"], 60)
+        self.assertEqual(res["unknown_cards"], [])
+        self.assertIn("Grand Tree", res["decklist"])
+        self.assertIn("Squawkabilly ex", res["decklist"])
 
     def test_post_generate_gameplan(self):
         res = self._post('/api/generate_gameplan', {
-            "my_deck_name": "Ceruledge ex",
-            "opp_archetype": "Charizard ex"
+            "my_deck_name": "Teal Mask / Lillie's Clefairy",
+            "opp_archetype": "Dragapult ex"
         })
         self.assertTrue(res["success"])
         self.assertIn("gameplan", res)
@@ -115,12 +133,56 @@ class TestVulpixServerAPI(unittest.TestCase):
         self.assertEqual(len(res["decklist"]), 60)
         self.assertIn("strategy_rationale", res)
 
+        # Verify Dragapult ex counter is now factually accurate (Lillie's Clefairy ex Fairy Zone!)
+        res_dp = self._post('/api/target_counter_deck', {
+            "target_name": "Dragapult ex"
+        })
+        self.assertTrue(res_dp["success"])
+        self.assertIn("Lillie's Clefairy ex", res_dp["counter_deck_name"])
+
     def test_post_generate_rogue_deck(self):
         res = self._post('/api/generate_rogue_deck', {})
         self.assertTrue(res["success"])
         self.assertIn("rogue_name", res)
         self.assertEqual(len(res["decklist"]), 60)
         self.assertIn("why_it_wins", res)
+
+    def test_post_coach_eval_and_interactive_match_flow(self):
+        # 1. Live Board State Advisor
+        coach_res = self._post('/api/coach_eval', {
+            "p1_active_name": "Lillie's Clefairy ex",
+            "p1_active_hp": 190,
+            "p1_active_energy": ["Psychic Energy", "Grass Energy"],
+            "p1_bench_names": ["Teal Mask Ogerpon ex", "Latias ex"],
+            "p1_hand_names": ["Nest Ball", "Psychic Energy"],
+            "p1_prizes_remaining": 4,
+            "p2_active_name": "Dragapult ex",
+            "p2_active_hp": 320,
+            "p2_bench_names": ["Drakloak", "Drakloak"],
+            "p2_prizes_remaining": 6
+        })
+        self.assertTrue(coach_res["success"])
+        self.assertIn("win_probability", coach_res)
+        self.assertGreater(len(coach_res["recommended_moves"]), 0)
+
+        # 2. Interactive Play-vs-AI Practice Arena endpoints
+        start_res = self._post('/api/match/start', {
+            "my_archetype": "Teal Mask / Lillie's Clefairy",
+            "opp_archetype": "Dragapult ex",
+            "ai_tier": "Casual"
+        })
+        self.assertTrue(start_res["success"])
+        sid = start_res["session_id"]
+        self.assertGreater(len(start_res["legal_moves"]), 0)
+
+        # Ask Coach during live match
+        hint_res = self._post('/api/match/coach', {"session_id": sid})
+        self.assertTrue(hint_res["success"])
+        self.assertGreater(len(hint_res["recommended_moves"]), 0)
+
+        # Execute a legal move (pass or first move)
+        act_res = self._post('/api/match/action', {"session_id": sid, "move_index": 0, "grade_move": True})
+        self.assertTrue(act_res["success"])
 
 
 if __name__ == '__main__':

@@ -144,12 +144,63 @@ class TestDeckBuilder(unittest.TestCase):
         self.assertIn("Ceruledge ex", res_gd["counter_deck_name"])
 
     def test_innovate_rogue_anti_meta_deck(self):
-        """Test rogue deck innovator generates legal 60-card decks with surprise factor."""
-        res = self.builder.innovate_rogue_anti_meta_deck()
-        self.assertEqual(len(res["decklist"]), 60)
-        self.assertIn("rogue_name", res)
-        self.assertIn("why_it_wins", res)
-        self.assertIn("Pokémon:", res["ptcgl_text"])
+        """Test rogue deck innovator generates legal 60-card decks with surprise factor and real partner engines."""
+        seen_names = set()
+        for _ in range(13):
+            res = self.builder.innovate_rogue_anti_meta_deck()
+            self.assertEqual(len(res["decklist"]), 60)
+            is_valid, errors = DeckValidator.validate_deck(res["decklist"], self.factory)
+            self.assertTrue(is_valid, f"{res['rogue_name']} invalid: {errors}")
+            seen_names.add(res["rogue_name"])
+            if res["primary_attacker"] == "Dipplin":
+                self.assertIn("Festival Grounds", res["decklist"])
+            if "Dusknoir" in res["rogue_name"]:
+                self.assertIn("Dusknoir", res["decklist"])
+        self.assertEqual(len(seen_names), 13)
+
+    def test_multi_type_scratch_decks_have_all_required_energies(self):
+        """Regression test: Dragapult ex & Raging Bolt ex scratch decks must include ALL required energy types."""
+        pult = self.builder.generate_deck_from_scratch("Dragapult ex")
+        self.assertIn("Fire Energy", pult)
+        self.assertIn("Psychic Energy", pult)
+
+        bolt = self.builder.generate_deck_from_scratch("Raging Bolt ex")
+        self.assertIn("Lightning Energy", bolt)
+        self.assertIn("Fighting Energy", bolt)
+        self.assertIn("Grass Energy", bolt)
+
+    def test_real_world_ptcgl_and_limitless_parser(self):
+        """Test parsing set codes, Basic {P} Energy symbols, ACE SPEC tags, and unknown card reporting."""
+        text = (
+            "Pokemon: 11\n"
+            "4 Dreepy TWM 128\n"
+            "4 Drakloak TWM 129\n"
+            "3 Dragapult ex TWM 130\n"
+            "Trainer: 13\n"
+            "1 Sparkling Crystal (ACE SPEC)\n"
+            "4 Buddy-Buddy Poffin TEF 144\n"
+            "4 Arven OBF 186\n"
+            "4 Iono PAL 185\n"
+            "Energy: 11\n"
+            "4 Basic {R} Energy SVE 2\n"
+            "4 Basic {P} Energy SVE 5\n"
+            "3 Luminous Energy PAL 191\n"
+            "Total Cards: 35\n"
+        )
+        deck, unknown = self.builder.import_from_ptcgl_detailed(text)
+        self.assertEqual(len(deck), 35)
+        self.assertEqual(unknown, [])
+        self.assertIn("Sparkling Crystal", deck)
+        self.assertIn("Fire Energy", deck)
+        self.assertIn("Psychic Energy", deck)
+
+    def test_second_order_counter_meta_shift(self):
+        """Test 2nd-order counter-meta shift raises Dragapult counters when Dragapult dominates."""
+        heavy_pult = {"Dragapult ex": 0.80, "Charizard ex": 0.20}
+        shifted = AntiMetaOptimizer.compute_second_order_field(heavy_pult, counter_shift_weight=0.30)
+        self.assertIn("Teal Mask / Lillie's Clefairy", shifted)
+        self.assertIn("Crustle", shifted)
+        self.assertLess(shifted["Dragapult ex"], 0.80)
 
 
 if __name__ == '__main__':

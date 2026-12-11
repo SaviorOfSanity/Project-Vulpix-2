@@ -1,17 +1,16 @@
 """
 Pokémon TCG Meta Gauntlet & Tournament Testing Engine (Standard Format)
 Evaluates any custom or synthesized decklist against all premier Standard Format meta decks.
-Computes:
-1. Matchup win rates, records, and tier ratings (Favorable, Even, Unfavorable).
-2. Opening setup consistency (Mulligan rate, T1 Basic setup rate).
-3. Prize trade velocity and average prize differentials.
-4. Comprehensive Meta Viability Rating (Tier S, Tier 1, Tier 2, Rogue).
+Fixes & Upgrades:
+1. Fair Equal-AI Evaluation (both sides pilot at the exact same AI tier, alternating going 1st/2nd).
+2. True Mulligan Rate tracking via GameState.mulligans (no longer falsely stuck at 100%).
+3. Supports Casual, Competitor, and Championship Master AI tiers.
+4. Prize trade velocity, turn-to-win telemetry, and Meta Viability Tier classification.
 """
 
 import time
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Optional
 
-# Import live game engine and deck validator
 game_engine = __import__("Game Engine")
 CardFactory = game_engine.CardFactory
 Player = game_engine.Player
@@ -19,7 +18,9 @@ GameState = game_engine.GameState
 TurnBasedGreedyAI = game_engine.TurnBasedGreedyAI
 MCTSController = game_engine.MCTSController
 STANDARD_ARCHETYPES = game_engine.STANDARD_ARCHETYPES
+
 from deck_builder import DeckValidator, DeckBuilder
+from ai_opponents import AIOpponentFactory
 
 
 class MetaGauntlet:
@@ -34,17 +35,39 @@ class MetaGauntlet:
         self.factory = card_factory or CardFactory('cards.json')
         self.archetypes = archetypes or STANDARD_ARCHETYPES
 
+    def _build_controller(self, ai_tier: str, mcts_iterations: int, mcts_depth: int):
+        tier_low = (ai_tier or "Casual").lower()
+        if "casual" in tier_low or "greedy" in tier_low or mcts_iterations <= 0:
+            return AIOpponentFactory.create_opponent("Casual")
+        elif "master" in tier_low or "championship" in tier_low:
+            return AIOpponentFactory.create_opponent(
+                "Championship Master",
+                iteration_limit=max(mcts_iterations, 100),
+                simulation_depth=max(mcts_depth, 8),
+                determinizations=4
+            )
+        else:
+            return AIOpponentFactory.create_opponent(
+                "Competitor",
+                iteration_limit=mcts_iterations,
+                simulation_depth=mcts_depth,
+                determinizations=2
+            )
+
     def run_gauntlet(
         self,
         custom_deck: List[str],
         custom_deck_name: str = "Candidate Deck",
         games_per_matchup: int = 4,
-        mcts_iterations: int = 80,
-        mcts_depth: int = 8,
+        mcts_iterations: int = 40,
+        mcts_depth: int = 6,
+        ai_tier: str = "Competitor",
+        opponent_subset: Optional[List[str]] = None,
         verbose: bool = False
     ) -> Dict:
         """
-        Runs a comprehensive gauntlet across all Standard Format archetypes.
+        Runs a fair, equal-AI gauntlet across Standard Format archetypes.
+        Both candidate and opponent decks use equal-strength AI controllers and alternate P1/P2.
         """
         is_valid, errors = DeckValidator.validate_deck(custom_deck, self.factory)
         if not is_valid:
@@ -58,21 +81,14 @@ class MetaGauntlet:
         total_prizes_lost = 0
         total_turns_in_wins = []
         total_turns_in_losses = []
-        mulligan_count = 0
+        mulligan_games = 0
         total_games_played = 0
 
-        target_names = list(self.archetypes.keys())
-        print(f"\n{'='*85}")
-        print(f"  RUNNING META GAUNTLET: '{custom_deck_name}' vs {len(target_names)} Standard Archetypes")
-        print(f"  ({games_per_matchup} Games/Matchup, Total: {len(target_names) * games_per_matchup} Games)")
-        print(f"{'='*85}\n")
-
+        target_names = [n for n in (opponent_subset or list(self.archetypes.keys())) if n in self.archetypes]
         start_time = time.time()
 
-        for idx, meta_name in enumerate(target_names, 1):
-            print(f"[{idx}/{len(target_names)}] Gauntlet Matchup: {custom_deck_name} vs {meta_name}...")
+        for meta_name in target_names:
             meta_deck = self.archetypes[meta_name]
-
             m_wins = 0
             m_losses = 0
             m_draws = 0
@@ -81,71 +97,46 @@ class MetaGauntlet:
 
             for g in range(games_per_matchup):
                 total_games_played += 1
-                c1 = MCTSController(iteration_limit=mcts_iterations, simulation_depth=mcts_depth)
-                c2 = TurnBasedGreedyAI()
+                c1 = self._build_controller(ai_tier, mcts_iterations, mcts_depth)
+                c2 = self._build_controller(ai_tier, mcts_iterations, mcts_depth)
+
+                p1 = Player(custom_deck_name, custom_deck, self.factory, controller=c1)
+                p2 = Player(meta_name, meta_deck, self.factory, controller=c2)
 
                 if g % 2 == 0:
-                    p1 = Player(custom_deck_name, custom_deck, self.factory, controller=c1)
-                    p2 = Player(meta_name, meta_deck, self.factory, controller=c2)
                     game = GameState(p1, p2)
-                    
-                    # Track mulligans on candidate
-                    p1_hand_basics = sum(1 for c in p1.hand if getattr(c, 'stage', '') == 'Basic')
-                    if p1_hand_basics == 0:
-                        mulligan_count += 1
-
-                    winner, reason = game.run_game(verbose=verbose)
-
-                    p1_prizes = 6 - len(p1.prize_cards)
-                    p2_prizes = 6 - len(p2.prize_cards)
-                    m_prizes_taken += p1_prizes
-                    m_prizes_lost += p2_prizes
-                    total_prizes_taken += p1_prizes
-                    total_prizes_lost += p2_prizes
-
-                    if winner is p1:
-                        m_wins += 1
-                        total_wins += 1
-                        total_turns_in_wins.append(game.turn_number)
-                    elif winner is p2:
-                        m_losses += 1
-                        total_losses += 1
-                        total_turns_in_losses.append(game.turn_number)
-                    else:
-                        m_draws += 1
-                        total_draws += 1
+                    cand_idx = 0
                 else:
-                    p2 = Player(meta_name, meta_deck, self.factory, controller=c1)
-                    p1 = Player(custom_deck_name, custom_deck, self.factory, controller=c2)
                     game = GameState(p2, p1)
+                    cand_idx = 1
 
-                    p1_hand_basics = sum(1 for c in p1.hand if getattr(c, 'stage', '') == 'Basic')
-                    if p1_hand_basics == 0:
-                        mulligan_count += 1
+                winner, _ = game.run_game(verbose=verbose, max_turns=70)
 
-                    winner, reason = game.run_game(verbose=verbose)
+                # Authentic post-setup mulligan telemetry
+                if game.mulligans[cand_idx] > 0:
+                    mulligan_games += 1
 
-                    p1_prizes = 6 - len(p1.prize_cards)
-                    p2_prizes = 6 - len(p2.prize_cards)
-                    m_prizes_taken += p1_prizes
-                    m_prizes_lost += p2_prizes
-                    total_prizes_taken += p1_prizes
-                    total_prizes_lost += p2_prizes
+                p1_prizes = 6 - len(p1.prize_cards)
+                p2_prizes = 6 - len(p2.prize_cards)
+                m_prizes_taken += p1_prizes
+                m_prizes_lost += p2_prizes
+                total_prizes_taken += p1_prizes
+                total_prizes_lost += p2_prizes
 
-                    if winner is p1:
-                        m_wins += 1
-                        total_wins += 1
-                        total_turns_in_wins.append(game.turn_number)
-                    elif winner is p2:
-                        m_losses += 1
-                        total_losses += 1
-                        total_turns_in_losses.append(game.turn_number)
-                    else:
-                        m_draws += 1
-                        total_draws += 1
+                if winner is p1:
+                    m_wins += 1
+                    total_wins += 1
+                    total_turns_in_wins.append(game.turn_number)
+                elif winner is p2:
+                    m_losses += 1
+                    total_losses += 1
+                    total_turns_in_losses.append(game.turn_number)
+                else:
+                    m_draws += 1
+                    total_draws += 1
 
-            m_total = games_per_matchup
-            m_wr = (m_wins / m_total) * 100
+            m_total = max(1, games_per_matchup)
+            m_wr = ((m_wins + 0.5 * m_draws) / m_total) * 100.0
             diff = m_prizes_taken - m_prizes_lost
 
             if m_wr >= 55.0:
@@ -157,7 +148,7 @@ class MetaGauntlet:
 
             matchup_results[meta_name] = {
                 "record": f"{m_wins}-{m_losses}-{m_draws}",
-                "win_rate": m_wr,
+                "win_rate": round(m_wr, 1),
                 "classification": classification,
                 "prizes_taken": m_prizes_taken,
                 "prizes_lost": m_prizes_lost,
@@ -165,54 +156,41 @@ class MetaGauntlet:
             }
 
         elapsed = time.time() - start_time
-        overall_wr = (total_wins / total_games_played) * 100
+        denom = max(1, total_games_played)
+        overall_wr = ((total_wins + 0.5 * total_draws) / denom) * 100.0
         net_prize_diff = total_prizes_taken - total_prizes_lost
-        mulligan_rate = (mulligan_count / total_games_played) * 100
+        mulligan_rate = (mulligan_games / denom) * 100.0
         avg_turn_win = (sum(total_turns_in_wins) / len(total_turns_in_wins)) if total_turns_in_wins else 0.0
         avg_turn_loss = (sum(total_turns_in_losses) / len(total_turns_in_losses)) if total_turns_in_losses else 0.0
 
-        if overall_wr >= 65.0:
+        if overall_wr >= 62.0:
             meta_tier = "Tier S (Dominant Meta Choice)"
         elif overall_wr >= 50.0:
             meta_tier = "Tier 1 (Competitive Tournament Pick)"
-        elif overall_wr >= 35.0:
+        elif overall_wr >= 38.0:
             meta_tier = "Tier 2 (Viable Rogue / Pocket Pick)"
         else:
             meta_tier = "Tier 3 / Casual (Needs Refinement)"
 
-        # Formatted Output
-        print(f"\n{'='*85}")
-        print(f"  META GAUNTLET REPORT: {custom_deck_name}")
-        print(f"{'='*85}")
-        print(f"Overall Record: {total_wins}-{total_losses}-{total_draws} ({overall_wr:.1f}% Win Rate) | Tier: {meta_tier}")
-        print(f"Total Prizes: Taken {total_prizes_taken} vs Lost {total_prizes_lost} (Net {net_prize_diff:+d})")
-        print(f"Consistency: {mulligan_rate:.1f}% Mulligan Rate | Avg Turn to Win: {avg_turn_win:.1f} | Avg Turn to Loss: {avg_turn_loss:.1f}")
-        print(f"Evaluation Completed in {elapsed:.2f}s ({elapsed/total_games_played:.2f}s/game)\n")
-
-        print(f"{'Opponent Archetype':<20} | {'Classification':<13} | {'Record':<10} | {'Win Rate':<10} | {'Prize Diff'}")
-        print(f"{'-'*20}-+-{'-'*13}-+-{'-'*10}-+-{'-'*10}-+-{'-'*10}")
-        for opp_name, data in matchup_results.items():
-            print(f"{opp_name:<20} | {data['classification']:<13} | {data['record']:<10} | {data['win_rate']:>6.1f}%    | {data['prize_diff']:+d}")
-
-        print(f"{'='*85}\n")
-
         return {
             "custom_deck_name": custom_deck_name,
+            "ai_tier": ai_tier,
             "overall_record": f"{total_wins}-{total_losses}-{total_draws}",
-            "overall_win_rate": overall_wr,
+            "overall_win_rate": round(overall_wr, 1),
             "meta_tier": meta_tier,
             "net_prize_diff": net_prize_diff,
-            "mulligan_rate": mulligan_rate,
-            "avg_turn_to_win": avg_turn_win,
-            "avg_turn_to_loss": avg_turn_loss,
+            "mulligan_rate": round(mulligan_rate, 1),
+            "avg_turn_to_win": round(avg_turn_win, 1),
+            "avg_turn_to_loss": round(avg_turn_loss, 1),
             "matchup_breakdown": matchup_results,
-            "elapsed_seconds": elapsed
+            "elapsed_seconds": round(elapsed, 2)
         }
 
 
 if __name__ == '__main__':
     factory = CardFactory('cards.json')
     builder = DeckBuilder(factory)
-    deck = builder.generate_deck_from_scratch("Ceruledge ex", preferred_ace_spec="Grand Tree")
+    deck = builder.generate_deck_from_scratch("Lillie's Clefairy ex", preferred_ace_spec="Prime Catcher")
     gauntlet = MetaGauntlet(factory)
-    gauntlet.run_gauntlet(deck, custom_deck_name="Ceruledge ex (Grand Tree)", games_per_matchup=2)
+    report = gauntlet.run_gauntlet(deck, custom_deck_name="Lillie's Clefairy ex", games_per_matchup=2, ai_tier="Casual")
+    print(f"{report['custom_deck_name']}: {report['overall_record']} ({report['overall_win_rate']}%) | Mulligan: {report['mulligan_rate']}%")

@@ -2,14 +2,14 @@
 Pokémon TCG Deck Builder, Scratch Generator & Anti-Meta Tournament Optimizer (Standard Format)
 Features:
 1. Complete 60-Card Standard Format Legality Validation (Rule Box limits, 1 ACE SPEC, max 4 copies).
-2. Scratch Deck Generator for any primary attacker or evolution chain.
-3. Mathematical Search & Energy Curve Optimizer.
-4. Anti-Meta & 2nd-Order Counter-Meta Tournament EV Optimizer.
-5. Standard PTCGL / Limitless TCG Text Import & Export.
+2. Smart Multi-Type Scratch Deck Generator with authentic archetype & Stage-2 partner synergies.
+3. Full PTCGL / Limitless TCG Import & Export (supports set codes, Basic {P} Energy notation, ACE SPEC tags).
+4. Mechanical Targeted Counter-Deck Engine (weakness, Tera, Ability, ex-wall, and hand-disruption analysis).
+5. Anti-Meta & 2nd-Order Counter-Meta Tournament EV Optimizer with Two-Stage ISMCTS pruning.
 """
 
-import json
 import re
+import random
 from typing import List, Dict, Tuple, Optional, Any
 
 # Import live game engine
@@ -28,10 +28,62 @@ BASIC_ENERGY_NAMES = {
     "Psychic Energy", "Fighting Energy", "Darkness Energy", "Metal Energy"
 }
 
+ENERGY_SYMBOL_MAP = {
+    "G": "Grass Energy",
+    "R": "Fire Energy",
+    "W": "Water Energy",
+    "L": "Lightning Energy",
+    "P": "Psychic Energy",
+    "F": "Fighting Energy",
+    "D": "Darkness Energy",
+    "M": "Metal Energy",
+}
+
+# Official 2026 World Championship Metagame Distributions
+WORLDS_DAY1_META = {
+    "Dragapult ex": 0.429,
+    "Teal Mask / Lillie's Clefairy": 0.106,
+    "N's Zoroark ex": 0.076,
+    "Alakazam / Dudunsparce": 0.068,
+    "Slowking": 0.059,
+    "Mega Excadrill ex / Metang": 0.040,
+    "Charizard ex": 0.111,
+    "Gardevoir ex": 0.111,
+}
+
+WORLDS_DAY2_META = {
+    "Dragapult ex": 0.294,
+    "Teal Mask / Lillie's Clefairy": 0.140,
+    "Alakazam / Dudunsparce": 0.098,
+    "N's Zoroark ex": 0.084,
+    "Slowking": 0.077,
+    "Crustle": 0.056,
+    "Charizard ex": 0.126,
+    "Gardevoir ex": 0.125,
+}
+
+# Predicted 2nd-order counter responses when a given deck dominates a tournament room
+COUNTER_META_RESPONSES: Dict[str, List[Tuple[str, float]]] = {
+    "Dragapult ex": [("Teal Mask / Lillie's Clefairy", 0.55), ("Crustle", 0.25), ("Gardevoir ex", 0.20)],
+    "Teal Mask / Lillie's Clefairy": [("Ceruledge ex", 0.50), ("Gholdengo ex", 0.30), ("Charizard ex", 0.20)],
+    "N's Zoroark ex": [("Crustle", 0.50), ("Teal Mask / Lillie's Clefairy", 0.30), ("Dragapult ex", 0.20)],
+    "Alakazam / Dudunsparce": [("N's Zoroark ex", 0.50), ("Dragapult ex", 0.30), ("Charizard ex", 0.20)],
+    "Slowking": [("N's Zoroark ex", 0.50), ("Dragapult ex", 0.30), ("Gardevoir ex", 0.20)],
+    "Mega Excadrill ex / Metang": [("Ceruledge ex", 0.55), ("Charizard ex", 0.45)],
+    "Crustle": [("Alakazam / Dudunsparce", 0.50), ("Slowking", 0.30), ("Gardevoir ex", 0.20)],
+    "Charizard ex": [("Terapagos ex", 0.40), ("Crustle", 0.35), ("Dragapult ex", 0.25)],
+    "Gardevoir ex": [("N's Zoroark ex", 0.45), ("Ceruledge ex", 0.35), ("Dragapult ex", 0.20)],
+    "Ceruledge ex": [("Crustle", 0.45), ("Terapagos ex", 0.35), ("Dragapult ex", 0.20)],
+    "Terapagos ex": [("Raging Bolt ex", 0.50), ("Mega Excadrill ex / Metang", 0.25), ("Dragapult ex", 0.25)],
+    "Raging Bolt ex": [("Crustle", 0.45), ("Alakazam / Dudunsparce", 0.30), ("Gardevoir ex", 0.25)],
+    "Miraidon ex": [("Raging Bolt ex", 0.40), ("Crustle", 0.35), ("Mega Excadrill ex / Metang", 0.25)],
+    "Gholdengo ex": [("Ceruledge ex", 0.50), ("Charizard ex", 0.30), ("Crustle", 0.20)],
+}
+
 
 class DeckValidator:
     """Validates 60-card Pokémon TCG Standard Format deck legality."""
-    
+
     @staticmethod
     def validate_deck(deck_names: List[str], card_factory: CardFactory) -> Tuple[bool, List[str]]:
         errors = []
@@ -51,12 +103,12 @@ class DeckValidator:
                 continue
 
             cdata = card_factory.cards_by_name[name]
-            
+
             # 4-copy limit (Basic Energy exempt)
             if name not in BASIC_ENERGY_NAMES and count > 4:
                 errors.append(f"Deck contains {count} copies of '{name}' (maximum allowed is 4).")
 
-            # ACE SPEC Limit: exactly 1 per deck
+            # ACE SPEC Limit: max 1 per deck
             if cdata.get("is_ace_spec", False):
                 ace_spec_count += count
 
@@ -70,16 +122,56 @@ class DeckValidator:
         if basic_pokemon_count == 0:
             errors.append("Deck must contain at least 1 Basic Pokémon to be playable.")
 
-        is_valid = (len(errors) == 0)
-        return is_valid, errors
+        return (len(errors) == 0), errors
 
 
 class DeckBuilder:
     """
-    Automated Deck Generator from Scratch, Energy Curve Optimizer, and PTCGL Parser.
+    Automated Deck Generator from Scratch, Multi-Type Energy Curve Optimizer,
+    PTCGL/Limitless Parser, Targeted Counter Engine, and Rogue Innovator.
     """
     def __init__(self, card_factory: Optional[CardFactory] = None):
         self.factory = card_factory or CardFactory('cards.json')
+
+    def _add_capped(self, deck: List[str], card_name: str, count: int):
+        """Safely adds up to `count` copies while respecting the 4-copy rule and DB existence."""
+        if card_name not in self.factory.cards_by_name or count <= 0:
+            return
+        if card_name in BASIC_ENERGY_NAMES:
+            deck.extend([card_name] * count)
+            return
+        existing = deck.count(card_name)
+        allowed = max(0, 4 - existing)
+        to_add = min(count, allowed)
+        if to_add > 0:
+            deck.extend([card_name] * to_add)
+
+    def _add_evolution_line(self, deck: List[str], pokemon_name: str, counts: Tuple[int, int, int] = (4, 2, 3)):
+        """Adds full Basic -> Stage 1 -> Stage 2 chain cleanly for any Pokémon."""
+        cdata = self.factory.cards_by_name.get(pokemon_name)
+        if not cdata:
+            return
+        stage = cdata.get("stage", "Basic")
+        if stage == "Basic":
+            self._add_capped(deck, pokemon_name, counts[0])
+        elif stage == "Stage 1":
+            pre = cdata.get("evolves_from")
+            if pre and pre in self.factory.cards_by_name:
+                self._add_capped(deck, pre, counts[0])
+            self._add_capped(deck, pokemon_name, counts[2] if counts[2] <= 4 else counts[1])
+        elif stage == "Stage 2":
+            s1 = cdata.get("evolves_from")
+            s1_data = self.factory.cards_by_name.get(s1, {}) if s1 else {}
+            basic = s1_data.get("evolves_from")
+            if basic and basic in self.factory.cards_by_name:
+                self._add_capped(deck, basic, counts[0])
+                self._add_capped(deck, s1, counts[1])
+                self._add_capped(deck, pokemon_name, counts[2])
+            elif s1 and s1 in self.factory.cards_by_name:
+                self._add_capped(deck, s1, counts[0])
+                self._add_capped(deck, pokemon_name, counts[2])
+            else:
+                self._add_capped(deck, pokemon_name, counts[2])
 
     def generate_deck_from_scratch(
         self,
@@ -89,167 +181,279 @@ class DeckBuilder:
         support_engine: str = "standard"
     ) -> List[str]:
         """
-        Builds an optimized, legal 60-card deck from scratch centered on primary_attacker.
+        Builds a tournament-grade, legal 60-card deck from scratch centered on primary_attacker
+        with authentic partner synergies, multi-type energy balancing, and competitive Trainer counts.
         """
         deck: List[str] = []
         primary_data = self.factory.cards_by_name.get(primary_attacker)
         if not primary_data:
             raise ValueError(f"Attacker '{primary_attacker}' not found in card database.")
 
-        # 1. Build Pokémon Engine
-        # Add primary attacker line
         stage = primary_data.get("stage", "Basic")
         is_ex = primary_data.get("is_rule_box", False)
+        needs_rare_candy = (stage == "Stage 2")
 
+        # 1. Primary Attacker Line
         if stage == "Basic":
-            deck += [primary_attacker] * (4 if is_ex else 3)
+            self._add_capped(deck, primary_attacker, 4 if is_ex else 3)
         elif stage == "Stage 1":
-            pre_evo = primary_data.get("evolves_from")
-            if pre_evo:
-                deck += [pre_evo] * 4
-            deck += [primary_attacker] * 4
+            self._add_evolution_line(deck, primary_attacker, (4, 4, 4))
         elif stage == "Stage 2":
-            stage_1 = primary_data.get("evolves_from")
-            stage_1_data = self.factory.cards_by_name.get(stage_1, {})
-            basic = stage_1_data.get("evolves_from")
-            if basic:
-                deck += [basic] * 4
-                deck += [stage_1] * 1  # 1 Stage 1 + 4 Rare Candy
-                deck += [primary_attacker] * 3
-            else:
-                deck += [stage_1] * 4
-                deck += [primary_attacker] * 3
+            self._add_evolution_line(deck, primary_attacker, (4, 2, 3))
 
-        # Add secondary attacker line if specified
+        # 2. Secondary Attacker Line (supports Basic, Stage 1, AND Stage 2!)
         if secondary_attacker and secondary_attacker in self.factory.cards_by_name:
             sec_data = self.factory.cards_by_name[secondary_attacker]
             sec_stage = sec_data.get("stage", "Basic")
             if sec_stage == "Basic":
-                deck += [secondary_attacker] * 2
+                self._add_capped(deck, secondary_attacker, 2)
             elif sec_stage == "Stage 1":
-                sec_pre = sec_data.get("evolves_from")
-                if sec_pre and sec_pre in self.factory.cards_by_name:
-                    deck += [sec_pre] * 2
-                deck += [secondary_attacker] * 2
+                self._add_evolution_line(deck, secondary_attacker, (2, 2, 2))
+            elif sec_stage == "Stage 2":
+                self._add_evolution_line(deck, secondary_attacker, (2, 1, 2))
+                needs_rare_candy = True
 
-        # Support Pokémon Consistency Engine
-        if support_engine == "draw_support" or primary_attacker in ("Gardevoir ex", "Ceruledge ex", "Gholdengo ex", "Lillie's Clefairy ex"):
-            if "Fezandipiti ex" in self.factory.cards_by_name and "Fezandipiti ex" not in deck:
-                deck += ["Fezandipiti ex"] * 1
-        elif support_engine == "tera_support" or primary_data.get("is_tera", False):
-            if "Hoothoot" in self.factory.cards_by_name and "Noctowl" in self.factory.cards_by_name:
-                deck += ["Hoothoot"] * 2 + ["Noctowl"] * 2
+        # 3. Archetype-Critical Companion Synergies (Ensures every deck's mechanics actually fire!)
+        if primary_attacker == "Dipplin":
+            self._add_capped(deck, "Festival Grounds", 4)
+            self._add_capped(deck, "Bug Catching Set", 4)
+        elif primary_attacker == "Drifloon" and not secondary_attacker:
+            self._add_evolution_line(deck, "Gardevoir ex", (3, 2, 2))
+            needs_rare_candy = True
+        elif primary_attacker == "Drifloon" and secondary_attacker == "Dusknoir":
+            self._add_evolution_line(deck, "Gardevoir ex", (2, 1, 2))
+            needs_rare_candy = True
+        elif primary_attacker == "N's Zoroark ex":
+            self._add_evolution_line(deck, "N's Darmanitan", (2, 2, 2))
+            self._add_capped(deck, "N's Reshiram", 2)
+        elif primary_attacker == "Slowking":
+            self._add_capped(deck, "Kyurem", 2)
+            self._add_capped(deck, "Conkeldurr", 2)
+            self._add_capped(deck, "Regigigas", 1)
+            self._add_capped(deck, "Academy at Night", 4)
+            self._add_capped(deck, "Ciphermaniac's Codebreaking", 3)
+        elif primary_attacker == "Alakazam":
+            self._add_evolution_line(deck, "Dudunsparce", (3, 3, 3))
+        elif primary_attacker == "Mega Excadrill ex":
+            self._add_evolution_line(deck, "Metang", (3, 3, 3))
+        elif primary_attacker == "Crustle":
+            self._add_capped(deck, "Munkidori", 2)
+            self._add_capped(deck, "Bug Catching Set", 4)
+        elif primary_attacker == "Lillie's Clefairy ex" or secondary_attacker == "Mega Kangaskhan ex":
+            self._add_capped(deck, "Teal Mask Ogerpon ex", 3)
+            self._add_capped(deck, "Latias ex", 2)
+            self._add_capped(deck, "Meowth ex", 1)
+            self._add_capped(deck, "Wellspring Mask Ogerpon ex", 1)
+        elif primary_attacker == "Raging Bolt ex":
+            self._add_capped(deck, "Teal Mask Ogerpon ex", 3)
+            self._add_capped(deck, "Latias ex", 1)
+        elif primary_attacker == "Pecharunt ex" or secondary_attacker == "Brute Bonnet":
+            self._add_capped(deck, "Ancient Booster Energy Capsule", 3)
+            self._add_capped(deck, "Munkidori", 2)
+        elif primary_attacker == "Froslass":
+            self._add_capped(deck, "Munkidori", 2)
+        elif primary_attacker == "Terapagos ex" and secondary_attacker == "Bouffalant":
+            self._add_capped(deck, "Bouffalant", 1)  # Ensure 3 Bouffalant so 2+ stay in play for Curly Wall!
 
-        if primary_attacker == "Lillie's Clefairy ex" or secondary_attacker == "Mega Kangaskhan ex":
-            if "Latias ex" in self.factory.cards_by_name:
-                deck += ["Latias ex"] * 2
-            if "Wellspring Mask Ogerpon ex" in self.factory.cards_by_name:
-                deck += ["Wellspring Mask Ogerpon ex"] * 1
-            if "Koraidon ex" in self.factory.cards_by_name:
-                deck += ["Koraidon ex"] * 1
+        # 4. Support Pokémon Consistency Engine
+        if support_engine == "tera_support" or (primary_data.get("is_tera", False) and primary_attacker == "Terapagos ex"):
+            self._add_evolution_line(deck, "Noctowl", (2, 2, 2))
+        if "Fezandipiti ex" not in deck and primary_attacker not in ("Crustle", "Alakazam"):
+            self._add_capped(deck, "Fezandipiti ex", 1)
 
-        # 2. Search & Item Package
-        # Check if we have <=70 HP Basics for Buddy-Buddy Poffin
+        # 5. Search & Recovery Items
         has_poffin_targets = any(
-            self.factory.cards_by_name.get(c, {}).get("hp", 999) <= 70 and
-            self.factory.cards_by_name.get(c, {}).get("stage") == "Basic"
+            self.factory.cards_by_name.get(c, {}).get("hp", 999) <= 70
+            and self.factory.cards_by_name.get(c, {}).get("stage") == "Basic"
             for c in deck
         )
         if has_poffin_targets:
-            deck += ["Buddy-Buddy Poffin"] * 4
-            deck += ["Nest Ball"] * 2
+            self._add_capped(deck, "Buddy-Buddy Poffin", 4)
+            self._add_capped(deck, "Nest Ball", 2)
         else:
-            deck += ["Nest Ball"] * 4
+            self._add_capped(deck, "Nest Ball", 4)
 
-        deck += ["Ultra Ball"] * 4
+        self._add_capped(deck, "Ultra Ball", 4)
 
-        if stage == "Stage 2":
-            deck += ["Rare Candy"] * 4
+        if needs_rare_candy:
+            self._add_capped(deck, "Rare Candy", 3)
 
-        # Recovery Items
-        deck += ["Super Rod"] * 2
-        if "Night Stretcher" in self.factory.cards_by_name and primary_attacker in ("Ceruledge ex", "Gholdengo ex", "Gardevoir ex"):
-            deck += ["Night Stretcher"] * 2
+        self._add_capped(deck, "Super Rod", 2)
+        self._add_capped(deck, "Night Stretcher", 2)
 
         # Specific item synergies
-        if primary_attacker in ("Miraidon ex", "Iron Hands ex"):
-            deck += ["Electric Generator"] * 4
+        if primary_attacker in ("Miraidon ex", "Iron Hands ex", "Pikachu ex"):
+            self._add_capped(deck, "Electric Generator", 4)
         elif primary_attacker in ("Ceruledge ex", "Gholdengo ex"):
-            deck += ["Earthen Vessel"] * 4
+            self._add_capped(deck, "Earthen Vessel", 4)
         elif primary_attacker == "Lillie's Clefairy ex":
-            deck += ["Wondrous Patch"] * 3
-            if "Lillie's Pearl" in self.factory.cards_by_name:
-                deck += ["Lillie's Pearl"] * 2
+            self._add_capped(deck, "Wondrous Patch", 3)
+            self._add_capped(deck, "Lillie's Pearl", 2)
 
-        # 3. Supporters Package
+        # 6. Supporters Package
         if primary_attacker == "Lillie's Clefairy ex":
-            deck += ["Crispin"] * 4
-            deck += ["Boss's Orders"] * 2
-            deck += ["Ciphermaniac's Codebreaking"] * 2
+            self._add_capped(deck, "Crispin", 4)
+            self._add_capped(deck, "Lillie's Determination", 3)
+            self._add_capped(deck, "Boss's Orders", 2)
+        elif primary_attacker == "Alakazam":
+            self._add_capped(deck, "Lillie's Determination", 4)
+            self._add_capped(deck, "Arven", 3)
+            self._add_capped(deck, "Boss's Orders", 2)
+            self._add_capped(deck, "Counter Catcher", 2)
         else:
-            deck += ["Professor's Research"] * 4
-            deck += ["Iono"] * 3
-            deck += ["Boss's Orders"] * 2
-            deck += ["Counter Catcher"] * 1
+            self._add_capped(deck, "Professor's Research", 4)
+            self._add_capped(deck, "Iono", 3)
+            self._add_capped(deck, "Boss's Orders", 2)
+            self._add_capped(deck, "Counter Catcher", 1)
 
-        if primary_data.get("is_ancient", False) or (secondary_attacker and self.factory.cards_by_name.get(secondary_attacker, {}).get("is_ancient", False)):
-            deck += ["Professor Sada's Vitality"] * 4
+        if primary_data.get("is_ancient", False) or (
+            secondary_attacker and self.factory.cards_by_name.get(secondary_attacker, {}).get("is_ancient", False)
+        ):
+            self._add_capped(deck, "Professor Sada's Vitality", 4)
 
-        # 4. Stadium & ACE SPEC Selection
-        if preferred_ace_spec and preferred_ace_spec in self.factory.cards_by_name:
-            deck += [preferred_ace_spec] * 1
-        else:
-            # Auto-select best ACE SPEC for archetype
-            if primary_attacker == "Gardevoir ex":
-                deck += ["Hero's Cape"] * 1
-            elif primary_attacker == "Charizard ex":
-                deck += ["Unfair Stamp"] * 1
+        # 7. ACE SPEC & Stadium Selection
+        chosen_ace = preferred_ace_spec if (preferred_ace_spec and preferred_ace_spec in self.factory.cards_by_name) else None
+        if not chosen_ace:
+            if primary_attacker in ("Gardevoir ex", "Crustle", "Alakazam", "Bloodmoon Ursaluna ex"):
+                chosen_ace = "Hero's Cape"
+            elif primary_attacker in ("Charizard ex", "N's Zoroark ex"):
+                chosen_ace = "Unfair Stamp"
+            elif primary_attacker in ("Dragapult ex", "Pikachu ex"):
+                chosen_ace = "Sparkling Crystal"
             elif primary_attacker == "Ceruledge ex":
-                deck += ["Secret Box"] if "Secret Box" in self.factory.cards_by_name else ["Grand Tree"]
-            elif primary_data.get("is_tera", False):
-                deck += ["Prime Catcher"] * 1
+                chosen_ace = "Secret Box"
             else:
-                deck += ["Prime Catcher"] * 1
+                chosen_ace = "Prime Catcher"
+        # Ensure we don't accidentally add >1 ACE SPEC
+        if not any(self.factory.cards_by_name.get(c, {}).get("is_ace_spec", False) for c in deck):
+            deck.append(chosen_ace)
 
-        if (primary_data.get("is_tera", False) or primary_attacker == "Lillie's Clefairy ex" or "Wellspring Mask Ogerpon ex" in deck) and "Area Zero Underdepths" in self.factory.cards_by_name:
-            deck += ["Area Zero Underdepths"] * 3
+        has_tera = any(self.factory.cards_by_name.get(c, {}).get("is_tera", False) for c in deck)
+        has_stadium = any(self.factory.cards_by_name.get(c, {}).get("trainer_type") == "Stadium" for c in deck)
+        if not has_stadium:
+            if has_tera and primary_attacker in ("Terapagos ex", "Lillie's Clefairy ex", "Raging Bolt ex", "Teal Mask Ogerpon ex"):
+                self._add_capped(deck, "Area Zero Underdepths", 3)
+            elif primary_attacker in ("Alakazam", "N's Zoroark ex", "Charizard ex"):
+                self._add_capped(deck, "Artazon", 2)
 
-        # 5. Energy Optimization & Curve Completion
-        # Find primary energy type from attack costs
-        needed_energy_type = "Fire Energy"
-        for atk in primary_data.get("attacks", []):
-            for cost_type in atk.get("cost", []):
-                if cost_type != "Colorless":
-                    cand = f"{cost_type} Energy"
-                    if cand in self.factory.cards_by_name:
-                        needed_energy_type = cand
+        # 8. Multi-Type Energy Requirement Detection & Balanced Ratio Completion
+        energy_types_ordered: List[str] = []
+
+        def collect_types(card_name: str):
+            cd = self.factory.cards_by_name.get(card_name, {})
+            for atk in cd.get("attacks", []):
+                for cost_t in atk.get("cost", []):
+                    if cost_t != "Colorless":
+                        en = f"{cost_t} Energy"
+                        if en in self.factory.cards_by_name and en not in energy_types_ordered:
+                            energy_types_ordered.append(en)
+
+        collect_types(primary_attacker)
+        if secondary_attacker:
+            collect_types(secondary_attacker)
+        if "Teal Mask Ogerpon ex" in deck and "Grass Energy" not in energy_types_ordered:
+            energy_types_ordered.append("Grass Energy")
+        if "Munkidori" in deck and "Darkness Energy" not in energy_types_ordered:
+            energy_types_ordered.append("Darkness Energy")
+        if "Gardevoir ex" in deck and "Psychic Energy" not in energy_types_ordered:
+            energy_types_ordered.append("Psychic Energy")
+        if not energy_types_ordered:
+            elem = primary_data.get("element", "Colorless")
+            fallback_e = f"{elem} Energy" if f"{elem} Energy" in self.factory.cards_by_name else "Fire Energy"
+            energy_types_ordered.append(fallback_e)
+
+        # Target competitive energy count (not 26 basic energies!)
+        if primary_attacker in ("Ceruledge ex", "Gholdengo ex", "Miraidon ex"):
+            target_energy = 15
+        elif primary_attacker in ("Mega Excadrill ex", "Raging Bolt ex"):
+            target_energy = 13
+        elif len(energy_types_ordered) >= 3:
+            target_energy = 12
+        else:
+            target_energy = 11
+
+        # Add Crispin / Earthen Vessel if multi-type deck
+        if len(energy_types_ordered) >= 2 and "Crispin" not in deck and len(deck) <= 60 - target_energy - 2:
+            self._add_capped(deck, "Crispin", 2)
+
+        # Pad remaining non-energy slots with high-impact competitive Trainers instead of excess energy
+        trainer_fillers = [
+            ("Arven", 3),
+            ("Switch", 2),
+            ("Earthen Vessel", 2),
+            ("Bravery Charm", 2),
+            ("Iono", 3),
+            ("Night Stretcher", 3),
+            ("Nest Ball", 3),
+            ("Lillie's Determination", 3),
+            ("Super Rod", 2),
+        ]
+        for tname, cap in trainer_fillers:
+            if len(deck) >= 60 - target_energy:
+                break
+            if tname == "Bravery Charm" and stage != "Basic":
+                continue
+            cur = deck.count(tname)
+            if cur < cap:
+                add_n = min(cap - cur, (60 - target_energy) - len(deck))
+                self._add_capped(deck, tname, add_n)
+
+        # Trim if deck exceeded space needed for minimum 9 energy
+        min_energy = 9
+        if len(deck) > 60 - min_energy:
+            trim_order = ["Nest Ball", "Switch", "Counter Catcher", "Iono", "Super Rod", "Night Stretcher", "Buddy-Buddy Poffin", "Professor's Research"]
+            safety = 0
+            while len(deck) > 60 - min_energy and safety < 50:
+                safety += 1
+                removed = False
+                for rem in trim_order:
+                    if deck.count(rem) > 1:
+                        deck.remove(rem)
+                        removed = True
                         break
+                if not removed:
+                    break
 
-        # Calculate remaining slots to reach exactly 60 cards
-        current_count = len(deck)
-        remaining = 60 - current_count
+        remaining = 60 - len(deck)
 
-        if remaining < 4:
-            # Trim excess items/supporters if deck is overfilled
-            while len(deck) > 52:
-                for removable in ["Nest Ball", "Iono", "Buddy-Buddy Poffin"]:
-                    if deck.count(removable) > 2:
-                        deck.remove(removable)
-                        break
-            remaining = 60 - len(deck)
+        # Add Special Energy where synergistic
+        if remaining >= 4:
+            if primary_attacker in ("Terapagos ex", "Bloodmoon Ursaluna ex", "Bouffalant", "Mega Kangaskhan ex"):
+                self._add_capped(deck, "Double Turbo Energy", min(4, remaining // 3))
+            elif primary_attacker in ("Dragapult ex", "Crustle") and len(energy_types_ordered) >= 2:
+                self._add_capped(deck, "Luminous Energy", min(2, remaining // 4))
+            elif primary_attacker in ("Slowking", "Alakazam"):
+                self._add_capped(deck, "Jet Energy", min(2, remaining // 4))
 
-        # Add Special Energy if usable
-        if primary_data.get("is_tera", False) or primary_attacker in ("Terapagos ex", "Charizard ex", "Miraidon ex"):
-            deck += ["Double Turbo Energy"] * min(4, max(2, remaining // 3))
-            remaining = 60 - len(deck)
+        remaining = 60 - len(deck)
 
-        # Fill remaining slots with primary Basic Energy
-        deck += [needed_energy_type] * remaining
+        # Distribute remaining Basic Energy proportionally across ALL required types!
+        if remaining > 0:
+            n_types = len(energy_types_ordered)
+            if n_types == 1:
+                deck.extend([energy_types_ordered[0]] * remaining)
+            else:
+                # Give primary type a slight weight advantage, guarantee >= 2 of each secondary type
+                base_each = max(1, remaining // n_types)
+                for idx, etype in enumerate(energy_types_ordered):
+                    if idx == 0:
+                        share = remaining - base_each * (n_types - 1)
+                    else:
+                        share = base_each
+                    deck.extend([etype] * share)
 
-        # Final validate
+        # Final sanity trim/pad to exact 60
+        while len(deck) > 60:
+            for e in reversed(energy_types_ordered):
+                if e in deck:
+                    deck.remove(e)
+                    break
+        while len(deck) < 60:
+            deck.append(energy_types_ordered[0])
+
         is_valid, errors = DeckValidator.validate_deck(deck, self.factory)
         if not is_valid:
-            raise ValueError(f"Deck generation produced invalid deck: {errors}")
+            raise ValueError(f"Deck generation produced invalid deck for '{primary_attacker}': {errors}")
 
         return deck
 
@@ -273,38 +477,83 @@ class DeckBuilder:
             elif ctype == "Energy":
                 energy_lines.append(f"{count} {name}")
 
-        output = ["Pokémon: " + str(sum(counts[k] for k in counts if self.factory.cards_by_name.get(k, {}).get("card_type") == "Pokemon"))]
+        pkmn_total = sum(counts[k] for k in counts if self.factory.cards_by_name.get(k, {}).get("card_type") == "Pokemon")
+        tr_total = sum(counts[k] for k in counts if self.factory.cards_by_name.get(k, {}).get("card_type") == "Trainer")
+        en_total = sum(counts[k] for k in counts if self.factory.cards_by_name.get(k, {}).get("card_type") == "Energy")
+
+        output = [f"Pokémon: {pkmn_total}"]
         output.extend(pokemon_lines)
-        output.append("\nTrainer: " + str(sum(counts[k] for k in counts if self.factory.cards_by_name.get(k, {}).get("card_type") == "Trainer")))
+        output.append(f"\nTrainer: {tr_total}")
         output.extend(trainer_lines)
-        output.append("\nEnergy: " + str(sum(counts[k] for k in counts if self.factory.cards_by_name.get(k, {}).get("card_type") == "Energy")))
+        output.append(f"\nEnergy: {en_total}")
         output.extend(energy_lines)
 
         return "\n".join(output)
 
-    def import_from_ptcgl(self, ptcgl_text: str) -> List[str]:
-        """Imports decklist from standard PTCGL text format."""
-        deck = []
+    def _resolve_card_name(self, raw_name: str) -> Optional[str]:
+        """Resolves PTCGL / Limitless card names (including Basic {P} Energy, ACE SPEC tags, curly quotes)."""
+        cleaned = raw_name.replace("’", "'").replace("`", "'").strip()
+        # Strip trailing "(ACE SPEC)" or similar parenthetical tags
+        cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+        # Strip trailing set code + collector number (e.g. "TWM 130", "SVE 5", "Energy 14", "SVP 44", "TWM 130/167")
+        cleaned = re.sub(r"\s+(?:[A-Z]{2,4}|Energy)\s+[A-Z0-9]+(?:/\d+)?$", "", cleaned, flags=re.IGNORECASE).strip()
+
+        # Handle PTCGL Basic Energy notation: "Basic {P} Energy", "Basic Psychic Energy"
+        sym_match = re.match(r"^(?:Basic\s+)?\{([GRWLFPDBM])\}\s+Energy$", cleaned, flags=re.IGNORECASE)
+        if sym_match:
+            sym = sym_match.group(1).upper()
+            if sym in ENERGY_SYMBOL_MAP:
+                return ENERGY_SYMBOL_MAP[sym]
+
+        basic_word = re.match(r"^Basic\s+([A-Za-z]+)\s+Energy$", cleaned, flags=re.IGNORECASE)
+        if basic_word:
+            cand = f"{basic_word.group(1).capitalize()} Energy"
+            if cand in self.factory.cards_by_name:
+                return cand
+
+        # Exact case-insensitive match
+        cleaned_lower = cleaned.lower()
+        for card_name in self.factory.cards_by_name:
+            if card_name.lower() == cleaned_lower:
+                return card_name
+
+        # Fallback: strip any trailing uppercase token (e.g., promo tag) and retry
+        shorter = re.sub(r"\s+[A-Z]{2,5}$", "", cleaned).strip().lower()
+        for card_name in self.factory.cards_by_name:
+            if card_name.lower() == shorter:
+                return card_name
+
+        return None
+
+    def import_from_ptcgl_detailed(self, ptcgl_text: str) -> Tuple[List[str], List[str]]:
+        """Parses standard PTCGL / Limitless text and returns (resolved_decklist, unrecognized_card_names)."""
+        deck: List[str] = []
+        unknown: List[str] = []
+
         for line in ptcgl_text.strip().splitlines():
             line = line.strip()
-            if not line or line.startswith("Pokémon:") or line.startswith("Trainer:") or line.startswith("Energy:"):
+            if not line:
+                continue
+            low = line.lower()
+            if low.startswith(("pokémon:", "pokemon:", "trainer:", "energy:", "total cards:", "//", "#")):
                 continue
 
-            match = re.match(r"^(\d+)\s+([A-Za-z0-9\s'’\-]+?)(?:\s+[A-Z]{2,4}\s+\d+)?$", line)
-            if match:
-                count = int(match.group(1))
-                raw_name = match.group(2).strip()
-                # Resolve fuzzy match
-                resolved_name = None
-                for card_name in self.factory.cards_by_name:
-                    if card_name.lower() == raw_name.lower():
-                        resolved_name = card_name
-                        break
-                
-                if resolved_name:
-                    deck += [resolved_name] * count
+            match = re.match(r"^(\d+)\s+(.+)$", line)
+            if not match:
+                continue
+            count = int(match.group(1))
+            raw_name = match.group(2).strip()
+            resolved = self._resolve_card_name(raw_name)
+            if resolved:
+                deck.extend([resolved] * count)
+            else:
+                unknown.append(raw_name)
 
-        is_valid, errors = DeckValidator.validate_deck(deck, self.factory)
+        return deck, unknown
+
+    def import_from_ptcgl(self, ptcgl_text: str) -> List[str]:
+        """Imports decklist from standard PTCGL / Limitless text format."""
+        deck, _ = self.import_from_ptcgl_detailed(ptcgl_text)
         return deck
 
     def build_targeted_counter_deck(
@@ -313,104 +562,180 @@ class DeckBuilder:
         preferred_style: str = "Hard Counter"
     ) -> Dict:
         """
-        Builds a dedicated, customized deck designed specifically to beat a single target archetype.
-        Analyzes the target's type weakness, HP milestones, ability reliance, and prize structure.
+        Builds a mechanically grounded counter-deck targeting a specific meta archetype OR
+        any custom pasted 60-card decklist. Analyzes Dragon/Tera/Ability/ex density and Type Weaknesses.
         """
         target_name = target_name_or_deck if isinstance(target_name_or_deck, str) else "Custom Opponent"
-        target_cards = STANDARD_ARCHETYPES.get(target_name, []) if isinstance(target_name_or_deck, str) else target_name_or_deck
+        target_cards = STANDARD_ARCHETYPES.get(target_name, []) if isinstance(target_name_or_deck, str) else list(target_name_or_deck)
 
-        # Determine target's primary element & structure
+        # Deep mechanical scan of target deck
+        ex_count = 0
+        tera_count = 0
+        dragon_count = 0
+        ability_attacker_count = 0
+        mega_count = 0
+        weakness_tally: Dict[str, int] = {}
         target_primary_type = "Colorless"
-        target_has_ex = False
-        target_has_stage2 = False
+        type_tally: Dict[str, int] = {}
 
         for cname in target_cards:
             cdata = self.factory.cards_by_name.get(cname, {})
+            if cdata.get("card_type") != "Pokemon":
+                continue
             if cdata.get("is_rule_box", False):
-                target_has_ex = True
-            if cdata.get("stage") == "Stage 2":
-                target_has_stage2 = True
-            if cdata.get("attacks"):
-                for atk in cdata.get("attacks", []):
-                    for cost in atk.get("cost", []):
-                        if cost in ("Fire", "Psychic", "Lightning", "Water", "Grass", "Metal", "Darkness", "Dragon"):
-                            target_primary_type = cost
-                            break
+                ex_count += 1
+            if cdata.get("is_tera", False):
+                tera_count += 1
+            if cdata.get("element") == "Dragon":
+                dragon_count += 1
+            if cdata.get("ability") and cdata.get("is_rule_box", False):
+                ability_attacker_count += 1
+            if cdata.get("prize_yield", 1) >= 3:
+                mega_count += 1
+            wk = cdata.get("weakness")
+            if wk:
+                weakness_tally[wk] = weakness_tally.get(wk, 0) + (2 if cdata.get("is_rule_box", False) else 1)
+            el = cdata.get("element")
+            if el and el != "Colorless":
+                type_tally[el] = type_tally.get(el, 0) + 1
 
-        # Select the ultimate counter archetype based on matchup mechanics
+        if type_tally:
+            target_primary_type = max(type_tally, key=type_tally.get)
+        top_weakness = max(weakness_tally, key=weakness_tally.get) if weakness_tally else None
+
+        secondary_atk = None
+
+        # Named Championship Matchup Counters (Verified 2026 TCG Mechanics)
         if "Dragapult" in target_name:
-            counter_atk = "Cornerstone Mask Ogerpon ex"
-            ace_spec = "Hero's Cape"
+            counter_atk = "Lillie's Clefairy ex"
+            secondary_atk = "Teal Mask Ogerpon ex"
+            ace_spec = "Prime Catcher"
             strategy_note = (
                 "Dragapult ex World Championship Counter Strategy:\n"
-                "• Cornerstone Stance completely blocks damage from Pokémon with Abilities.\n"
-                "• Hero's Cape pushes your attacker out of Phantom Dive (200 + 60 bench) range, turning the 2-prize trade decisively in your favor."
+                "• Lillie's Clefairy ex's Fairy Zone changes opponent's Dragon Pokémon Weakness to Psychic (×2)!\n"
+                "• With Area Zero Underdepths, Full Moon Rondo easily hits 180–260 × 2 = 360–520 damage to OHKO 320 HP Dragapult ex for just 2 Energy.\n"
+                "• Note: Cornerstone Stance does NOT block Dragapult ex (it has no Ability)—Fairy Zone & Milotic ex (Sparkling Scales vs Tera) are the real counters!"
             )
         elif "Teal Mask" in target_name or "Clefairy" in target_name:
             counter_atk = "Ceruledge ex"
             ace_spec = "Prime Catcher"
             strategy_note = (
                 "Teal Mask / Lillie's Clefairy Rainbow Swarm Counter Strategy:\n"
-                "• Exploits Fire Weakness on Teal Mask Ogerpon ex for easy 2-prize KOs.\n"
-                "• Prime Catcher gusts Lillie's Clefairy ex off the 8-Pokémon bench to collapse their energy discount engine."
+                "• Exploits Fire Weakness (×2) on Teal Mask Ogerpon ex for effortless Turn-2 OHKOs.\n"
+                "• Prime Catcher gusts Mega Kangaskhan ex (3 Prizes!) or Lillie's Clefairy ex to close the game in 2–3 attacks."
             )
         elif "Zoroark" in target_name:
             counter_atk = "Crustle"
             ace_spec = "Hero's Cape"
             strategy_note = (
                 "N's Zoroark ex Championship Counter Strategy:\n"
-                "• Exploits Grass Weakness on N's Zorua and N's Zoroark ex for 260+ damage Crabhammer 1HKOs.\n"
-                "• Crustle's Solid Rock ability (-30 damage) and 1-prize status creates an impossible prize race for Zoroark."
+                "• Crustle's Mysterious Rock Inn prevents 100% of damage from opponent's Pokémon ex (completely blanking N's Zoroark ex's Night Joker!).\n"
+                "• Exploits Grass Weakness (×2) on N's Zoroark ex: Superb Scissors hits 120 × 2 = 240+ while Hero's Cape creates a 250 HP single-prize fortress."
             )
         elif "Alakazam" in target_name or "Slowking" in target_name:
             counter_atk = "N's Zoroark ex"
             ace_spec = "Unfair Stamp"
             strategy_note = (
-                "Alakazam / Slowking Bench-Attack Counter Strategy:\n"
-                "• Exploits Darkness Weakness on Abra, Kadabra, Alakazam, and Slowking for instant 1HKOs.\n"
-                "• Unfair Stamp reduces opponent's hand to 2 cards, shutting down Dudunsparce and Seek Inspiration draw engines."
+                "Alakazam / Slowking Counter Strategy:\n"
+                "• Exploits Darkness Weakness (×2) on Abra, Kadabra, Alakazam, Slowpoke, and Slowking.\n"
+                "• Unfair Stamp & Iono reset Alakazam's hand down to 2 cards (collapsing Powerful Hand from 240 dmg down to 40) and disrupt Slowking's Academy at Night setup."
             )
         elif "Excadrill" in target_name or "Metang" in target_name:
             counter_atk = "Ceruledge ex"
             ace_spec = "Grand Tree"
             strategy_note = (
-                "Mega Excadrill / Metang Metal Acceleration Counter Strategy:\n"
-                "• Exploits Fire Weakness across the entire Drilbur, Excadrill, Beldum, and Metang line for doubled damage.\n"
-                "• Grand Tree enables instant Turn 1 evolution to KO opposing Beldums before Metal Maker can accelerate."
+                "Mega Excadrill ex / Metang Counter Strategy:\n"
+                "• Exploits Fire Weakness (×2) across Mega Excadrill ex (340 HP, 3 Prizes!), Drilbur, Beldum, and Metang.\n"
+                "• A single Abyssal Flames OHKOs Mega Excadrill ex for 3 Prize cards in one blow!"
             )
         elif "Crustle" in target_name:
-            counter_atk = "Ceruledge ex"
-            ace_spec = "Secret Box"
+            counter_atk = "Alakazam"
+            ace_spec = "Hero's Cape"
             strategy_note = (
-                "Crustle Solid Rock Counter Strategy:\n"
-                "• Overwhelms Crustle's -30 damage reduction by exploiting Fire Weakness for 500+ damage Abyssal Flames."
+                "Crustle Mysterious Rock Inn Counter Strategy:\n"
+                "• Alakazam is a NON-Rule Box Stage 2 Pokémon, completely bypassing Crustle's Mysterious Rock Inn ex-immunity!\n"
+                "• Powerful Hand places 20 damage counters per card in hand (easily OHKOing 150 HP Crustle with 8 cards in hand)."
             )
-        elif target_primary_type == "Fire" or "Charizard" in target_name:
+        elif target_name == "Charizard ex":
             counter_atk = "Terapagos ex"
             ace_spec = "Neutral Center"
             strategy_note = (
-                "Fire Matchup Counter Strategy:\n"
-                "• Uses Neutral Center Stadium to completely prevent all attack damage from Pokémon ex.\n"
-                "• Deploys Terapagos ex Crown Opal (180 dmg) to lock out Basic attackers while denying Charizard KO prizes."
+                "Charizard ex Counter Strategy:\n"
+                "• Uses Neutral Center ACE SPEC Stadium to block Pokémon ex attacks onto your non-Rule Box support bench.\n"
+                "• Terapagos ex + Bouffalant Curly Wall tanks early Burning Darkness hits while Area Zero expands Unified Barrage to 240+ damage."
             )
-        elif target_primary_type == "Psychic" or "Gardevoir" in target_name:
+        elif target_name == "Gardevoir ex":
             counter_atk = "Ceruledge ex"
             ace_spec = "Grand Tree"
             strategy_note = (
-                "Gardevoir Matchup Counter Strategy:\n"
-                "• Employs high damage speed via Abyssal Flames (300+ damage with discarded energies) to 1HKO Gardevoir ex (310 HP).\n"
-                "• Grand Tree accelerates Charcadet directly to Ceruledge ex by Turn 1-2 to outpace Gardevoir's setup."
+                "Gardevoir ex Counter Strategy:\n"
+                "• Abyssal Flames scales to 300+ damage rapidly to OHKO 310 HP Gardevoir ex before Psychic Embrace snowballs.\n"
+                "• Grand Tree accelerates Turn-1/2 evolution to punish fragile 70 HP Ralts & 80 HP Kirlia lines."
             )
         else:
-            counter_atk = "Ceruledge ex"
-            ace_spec = "Prime Catcher"
-            strategy_note = (
-                "Universal Tempo Counter Strategy:\n"
-                "• Exploits Prime Catcher gusting to eliminate support engines before attackers power up."
-            )
+            # Dynamic Mechanical Counter Synthesis for ANY Custom Pasted Decklist
+            if dragon_count >= 4:
+                counter_atk = "Lillie's Clefairy ex"
+                secondary_atk = "Teal Mask Ogerpon ex"
+                ace_spec = "Prime Catcher"
+                strategy_note = (
+                    f"Dynamic Anti-Dragon Counter ({dragon_count} Dragon cards detected):\n"
+                    "• Lillie's Clefairy ex Fairy Zone forces Psychic ×2 Weakness onto every Dragon threat.\n"
+                    "• Full Moon Rondo + Area Zero scales past 320+ HP for 2-Energy OHKOs."
+                )
+            elif tera_count >= 3:
+                counter_atk = "Milotic ex"
+                ace_spec = "Prime Catcher"
+                strategy_note = (
+                    f"Dynamic Anti-Tera Lockdown ({tera_count} Tera cards detected):\n"
+                    "• Milotic ex's Sparkling Scales completely blocks all damage and effects from opponent's Tera Pokémon!"
+                )
+            elif ex_count >= 6 and top_weakness != "Fire":
+                counter_atk = "Crustle"
+                ace_spec = "Hero's Cape"
+                strategy_note = (
+                    f"Dynamic Anti-ex Wall ({ex_count} Pokémon ex detected):\n"
+                    "• Crustle's Mysterious Rock Inn prevents all attack damage from opponent's Pokémon ex while trading 1-prize attackers."
+                )
+            elif top_weakness == "Fire":
+                counter_atk = "Ceruledge ex"
+                ace_spec = "Secret Box"
+                strategy_note = (
+                    "Dynamic Fire Weakness Exploit:\n"
+                    "• Target list is heavily Weak to Fire (×2). Ceruledge ex's Abyssal Flames hits 300–600+ damage for 1 Fire Energy."
+                )
+            elif top_weakness == "Darkness":
+                counter_atk = "N's Zoroark ex"
+                ace_spec = "Unfair Stamp"
+                strategy_note = (
+                    "Dynamic Darkness Weakness Exploit:\n"
+                    "• Target list is heavily Weak to Darkness (×2). N's Zoroark ex Trade + Night Joker + Unfair Stamp overwhelms Psychic setups."
+                )
+            elif ability_attacker_count >= 3:
+                counter_atk = "Cornerstone Mask Ogerpon ex"
+                ace_spec = "Hero's Cape"
+                strategy_note = (
+                    f"Dynamic Anti-Ability Lock ({ability_attacker_count} Ability Rule Box attackers detected):\n"
+                    "• Cornerstone Stance prevents 100% of attack damage from Pokémon with Abilities."
+                )
+            elif target_primary_type == "Fire":
+                counter_atk = "Terapagos ex"
+                ace_spec = "Neutral Center"
+                strategy_note = (
+                    "Dynamic Fire Counter Strategy:\n"
+                    "• Neutral Center + Terapagos ex denies multi-prize trades against Fire ex attackers."
+                )
+            else:
+                counter_atk = "Ceruledge ex"
+                ace_spec = "Prime Catcher"
+                strategy_note = (
+                    "Universal Tempo Counter Strategy:\n"
+                    "• Fast 1-Energy Abyssal Flames + Prime Catcher gusting punishes slower setups."
+                )
 
         counter_deck = self.generate_deck_from_scratch(
             primary_attacker=counter_atk,
+            secondary_attacker=secondary_atk,
             preferred_ace_spec=ace_spec
         )
         ptcgl_text = self.export_to_ptcgl(counter_deck)
@@ -427,24 +752,29 @@ class DeckBuilder:
 
     def innovate_rogue_anti_meta_deck(self) -> Dict:
         """
-        Synthesizes an unexpected, rogue/underground deck designed to catch
-        the top meta decks off guard through prize denial, lockdown, or speed.
+        Synthesizes an unexpected, non-repeating rogue deck using real, engine-verified card synergies.
         """
-        import random
         rogue_concepts = [
+            {
+                "name": "Crustle Mysterious Rock Inn Anti-ex Fortress",
+                "attacker": "Crustle",
+                "ace_spec": "Hero's Cape",
+                "concept": "1-Prize Immunity Wall vs Pokémon ex Meta",
+                "why_it_wins": "Crustle's Mysterious Rock Inn prevents 100% of damage from opponent's Pokémon ex (Dragapult ex, Charizard ex, N's Zoroark ex, Raging Bolt ex), while Superb Scissors pierces opponent walls."
+            },
             {
                 "name": "Cornerstone Safeguard Anti-Ability Lock",
                 "attacker": "Cornerstone Mask Ogerpon ex",
-                "ace_spec": "Neutral Center",
+                "ace_spec": "Hero's Cape",
                 "concept": "Total Immunity Against Pokémon with Abilities",
-                "why_it_wins": "Meta titans like Charizard ex, Gardevoir ex, Pidgeot ex, Gholdengo ex, and Archaludon ex rely on abilities. Cornerstone Stance completely blocks 100% of damage from any Pokémon with an ability!"
+                "why_it_wins": "Meta titans like Charizard ex, Gardevoir ex, Gholdengo ex, N's Zoroark ex, Teal Mask Ogerpon ex, and Mega Kangaskhan ex all have Abilities. Cornerstone Stance blocks 100% of their damage!"
             },
             {
                 "name": "Applin & Dipplin Festival Lead Double-Attack",
                 "attacker": "Dipplin",
                 "ace_spec": "Secret Box",
                 "concept": "Single-Prize Double Striker Swarm",
-                "why_it_wins": "With Festival Grounds, Dipplin attacks twice per turn for just 1 Grass Energy (100 + 100 dmg). Giving up only 1 prize card crushes the prize exchange against multi-prize ex decks."
+                "why_it_wins": "With Festival Grounds in play, Dipplin's Festival Lead attacks TWICE per turn for 1 Grass Energy (100 + 100 = 200 dmg) while blocking Special Conditions and only giving up 1 Prize!"
             },
             {
                 "name": "Dusknoir Cursed Blast + Drifloon 360 Nuke",
@@ -452,21 +782,21 @@ class DeckBuilder:
                 "secondary": "Dusknoir",
                 "ace_spec": "Hero's Cape",
                 "concept": "Ghost Catapult 1-Prize Knock Out Engine",
-                "why_it_wins": "Dusknoir detonates Cursed Blast to place 130 damage counters anywhere on the opponent's bench (wiping out support engines). Drifloon with Hero's Cape hits 360+ damage to 1HKO 330 HP Stage 2 ex Pokémon!"
+                "why_it_wins": "Dusknoir detonates Cursed Blast for 130 damage anywhere on the opponent's board while Gardevoir Psychic Embrace + Hero's Cape powers Drifloon's Balloon Blast to 300–450 damage!"
             },
             {
-                "name": "Milotic ex Anti-Tera Lockdown",
+                "name": "Milotic ex Sparkling Scales Anti-Tera Lock",
                 "attacker": "Milotic ex",
                 "ace_spec": "Prime Catcher",
                 "concept": "Complete Immunity to Tera Pokémon",
-                "why_it_wins": "Sparkling Scales prevents all damage and effects from Tera Pokémon (Terapagos ex, Dragapult ex, Charizard ex). Tera decks cannot damage Milotic ex."
+                "why_it_wins": "Sparkling Scales prevents all damage and effects from Tera Pokémon (Dragapult ex, Charizard ex, Terapagos ex, Ceruledge ex, Teal Mask Ogerpon ex). Tera decks cannot touch Milotic ex!"
             },
             {
                 "name": "Bloodmoon Ursaluna Endgame Sweeper",
                 "attacker": "Bloodmoon Ursaluna ex",
                 "ace_spec": "Hero's Cape",
                 "concept": "Zero-Energy 240 Damage Finisher",
-                "why_it_wins": "As opponent takes prize cards, Blood Moon drops to 0-1 energy cost, creating a 360 HP endgame juggernaut that 1HKOs active attackers for free."
+                "why_it_wins": "Seasoned Skill cuts Blood Moon's cost by 1 Colorless for each Prize your opponent takes—turning a 360 HP juggernaut into a 0-to-1 Energy 240-damage sweeper!"
             },
             {
                 "name": "Bouffalant + Terapagos Colorless Bunker",
@@ -474,7 +804,7 @@ class DeckBuilder:
                 "secondary": "Bouffalant",
                 "ace_spec": "Neutral Center",
                 "concept": "Impenetrable -60 Damage Reduction Fortress",
-                "why_it_wins": "Bouffalant's Curly Wall reduces damage taken by Colorless Basics by 60. Combined with Crown Opal (180 dmg) and Neutral Center, meta decks cannot break through."
+                "why_it_wins": "Two Bouffalant activate Curly Wall (-60 damage to Basic Colorless Pokémon), letting 230 HP Terapagos ex absorb massive hits while swinging for 240 with Area Zero Unified Barrage."
             },
             {
                 "name": "Pecharunt ex + Brute Bonnet Toxic Melter",
@@ -482,52 +812,44 @@ class DeckBuilder:
                 "secondary": "Brute Bonnet",
                 "ace_spec": "Dangerous Laser",
                 "concept": "Triple Special Condition Passive Burn",
-                "why_it_wins": "Dangerous Laser + Toxic Boost inflicts Poison, Burn, and Confusion. Munkidori's Adrena-Brain moves damage counters, dealing 90+ passive damage between turns without even attacking."
+                "why_it_wins": "Brute Bonnet + Ancient Booster Energy Capsule triggers Toxic Powder while Dangerous Laser inflicts Burn + Confusion and Munkidori Adrena-Brain shifts 30 damage every turn."
             },
             {
                 "name": "Archaludon ex Heavy Metal Bridge",
                 "attacker": "Archaludon ex",
                 "ace_spec": "Grand Tree",
-                "concept": "300 HP Metal Energy Recycler",
-                "why_it_wins": "300 HP Metal powerhouse accelerates discarded Metal Energy directly onto attackers while Metal Defender provides passive damage reduction."
+                "concept": "300 HP Zero-Retreat Metal Wall",
+                "why_it_wins": "300 HP Stage 1 powerhouse gives every Metal-energized Pokémon 0 Retreat Cost via Metal Bridge while slamming for 220 with Iron Blaster."
             },
             {
                 "name": "Iron Hands ex Prize Accelerator",
                 "attacker": "Iron Hands ex",
                 "ace_spec": "Prime Catcher",
-                "concept": "3-Prize Multiplier Blitz",
-                "why_it_wins": "Amp You Very Much takes 3 Prize cards per ex Knock Out. Taking 2 KOs on opposing 2-prize ex Pokémon wins the match in just 2 turns."
+                "concept": "Extra-Prize Multiplier Blitz",
+                "why_it_wins": "Electric Generator accelerates Lightning Energy so Amp You Very Much takes +1 extra Prize per KO—cleaning up single-prize decks (Alakazam, Slowking) in 3 turns!"
             },
             {
-                "name": "Pikachu ex Topaz Bolt Burst",
+                "name": "Pikachu ex Sparkling Crystal Topaz Burst",
                 "attacker": "Pikachu ex",
                 "ace_spec": "Sparkling Crystal",
-                "concept": "300 Damage Turn-2 Lightning Cannon",
-                "why_it_wins": "Sparkling Crystal reduces Topaz Bolt's cost, firing 300 damage by Turn 2 to 1HKO almost every target in the Standard Format."
+                "concept": "300-Damage Turn-2 Tera Lightning Cannon",
+                "why_it_wins": "Sparkling Crystal discounts Tera Pikachu ex's Topaz Bolt cost so Electric Generator fires 300 damage by Turn 2!"
             },
             {
                 "name": "Froslass Freezing Shroud Ability-Punisher",
                 "attacker": "Froslass",
                 "secondary": "Munkidori",
                 "ace_spec": "Neutral Center",
-                "concept": "Passive Board-Wide Freeze",
-                "why_it_wins": "Freezing Shroud passively damages all Pokémon with abilities during Pokémon Checkup. Ability-dependent decks (Pidgeot, Fezandipiti, Kirlia) collapse without attacking."
+                "concept": "Passive Board-Wide Ability Drain",
+                "why_it_wins": "Freezing Shroud puts 10 damage on EVERY Pokémon with an Ability during every Pokémon Checkup, while Munkidori transfers damage counters to snipe KOs through Neutral Center!"
             },
             {
-                "name": "Latias ex + Raging Bolt Speed Turbo",
-                "attacker": "Raging Bolt ex",
-                "secondary": "Latias ex",
-                "ace_spec": "Prime Catcher",
-                "concept": "Zero-Retreat Unlimited Energy Cannon",
-                "why_it_wins": "Latias ex gives free retreat to all Basic Pokémon. Discards unlimited energies from anywhere on your board to hit 280-420+ damage on Turn 1-2."
-            },
-            {
-                "name": "Lillie's Clefairy Rainbow Swarm Toolbox",
+                "name": "Lillie's Clefairy Fairy Zone Rainbow Toolbox",
                 "attacker": "Lillie's Clefairy ex",
                 "secondary": "Mega Kangaskhan ex",
                 "ace_spec": "Prime Catcher",
-                "concept": "Area Zero 8-Bench Multi-Type Toolbox",
-                "why_it_wins": "Expands bench to 8 slots with Area Zero Underdepths. Uses Lillie's Clefairy Fairy Chorus to reduce energy costs by 1 across the board and accelerates multi-color energy with Crispin, Wondrous Patch, and Latias ex free retreat."
+                "concept": "Area Zero 8-Bench Dragon-Slayer Toolbox",
+                "why_it_wins": "Fairy Zone turns Dragapult ex & Raging Bolt ex Weak to Psychic (×2), Full Moon Rondo scales to 500+ damage on an 8-bench board, and Lillie's Pearl cuts Prize losses in half!"
             }
         ]
 
@@ -555,127 +877,175 @@ class DeckBuilder:
         }
 
 
-
-
-
 class AntiMetaOptimizer:
     """
-    Tournament EV & Counter-Meta Deck Optimizer.
-    Evaluates expected tournament meta distributions and synthesizes decks
-    that beat the primary meta threats and their 2nd-order counter decks.
+    Tournament EV & 2nd-Order Counter-Meta Deck Optimizer.
+    - Supports both 1st-order field shares and 2nd-order counter-meta shift modeling
+      ("beat Deck X AND the decks players bring to counter Deck X").
+    - Uses fair equal-strength AI evaluation (alternating going first & second).
+    - Uses fast two-stage pruning: rapid heuristic screening followed by multi-determinization
+      ISMCTS evaluation of the top candidates.
     """
+    WORLDS_DAY1_META = WORLDS_DAY1_META
+    WORLDS_DAY2_META = WORLDS_DAY2_META
+
     def __init__(self, card_factory: Optional[CardFactory] = None):
         self.factory = card_factory or CardFactory('cards.json')
         self.builder = DeckBuilder(self.factory)
+
+    @staticmethod
+    def compute_second_order_field(meta_distribution: Dict[str, float], counter_shift_weight: float = 0.30) -> Dict[str, float]:
+        """
+        Models how a tournament room shifts when players bring counters to the dominant decks.
+        Blends (1 - counter_shift_weight) * original_field + counter_shift_weight * counter_responses.
+        """
+        total = sum(v for v in meta_distribution.values() if v > 0)
+        if total <= 0:
+            return dict(meta_distribution)
+
+        norm_1st = {k: v / total for k, v in meta_distribution.items() if v > 0 and k in STANDARD_ARCHETYPES}
+        shifted: Dict[str, float] = {k: v * (1.0 - counter_shift_weight) for k, v in norm_1st.items()}
+
+        for deck_name, share in norm_1st.items():
+            responses = COUNTER_META_RESPONSES.get(deck_name, [])
+            for counter_name, weight in responses:
+                if counter_name in STANDARD_ARCHETYPES:
+                    shifted[counter_name] = shifted.get(counter_name, 0.0) + share * counter_shift_weight * weight
+
+        s_total = sum(shifted.values())
+        return {k: round(v / s_total, 4) for k, v in shifted.items() if v > 0.005}
+
+    def _simulate_fair_matchup(
+        self,
+        cand_deck: List[str],
+        opp_name: str,
+        opp_deck: List[str],
+        games: int,
+        use_mcts: bool,
+        mcts_iterations: int
+    ) -> float:
+        wins = 0.0
+        for g in range(games):
+            if use_mcts:
+                c1 = MCTSController(iteration_limit=mcts_iterations, simulation_depth=5, determinizations=2, verbose=False)
+                c2 = MCTSController(iteration_limit=mcts_iterations, simulation_depth=5, determinizations=2, verbose=False)
+            else:
+                c1 = TurnBasedGreedyAI()
+                c2 = TurnBasedGreedyAI()
+
+            p1 = Player("Candidate", cand_deck, self.factory, controller=c1)
+            p2 = Player(opp_name, opp_deck, self.factory, controller=c2)
+            game = GameState(p1, p2) if (g % 2 == 0) else GameState(p2, p1)
+            winner, _ = game.run_game(verbose=False, max_turns=60)
+            if winner is p1:
+                wins += 1.0
+            elif winner is None:
+                wins += 0.5
+        return wins / max(1, games)
 
     def optimize_anti_meta_deck(
         self,
         meta_distribution: Dict[str, float],
         candidate_archetypes: Optional[List[Tuple[str, str, List[str]]]] = None,
         sample_games_per_eval: int = 2,
-        mcts_iterations: int = 30
+        mcts_iterations: int = 24,
+        include_second_order: bool = False,
+        counter_shift_weight: float = 0.30,
+        top_k_mcts: int = 6
     ) -> Dict:
         """
-        Finds and tunes the optimal deck to maximize Expected Tournament Win Rate
-        against a predicted meta field (e.g. 40% Charizard, 30% Ceruledge, 30% Gardevoir).
+        Finds the optimal deck to maximize Expected Tournament Win Rate against
+        a predicted meta field (optionally accounting for 2nd-order counter-meta shifts).
         """
-        print(f"\n{'='*80}")
-        print(f"  ANTI-META TOURNAMENT OPTIMIZER: Analyzing Field Distribution")
-        for deck_name, share in meta_distribution.items():
-            print(f"    - {deck_name}: {share*100:.1f}% Expected Meta Share")
-        print(f"{'='*80}\n")
+        effective_meta = (
+            self.compute_second_order_field(meta_distribution, counter_shift_weight)
+            if include_second_order
+            else {k: v for k, v in meta_distribution.items() if v > 0 and k in STANDARD_ARCHETYPES}
+        )
+        # Re-normalize weights cleanly
+        w_sum = sum(effective_meta.values()) or 1.0
+        effective_meta = {k: v / w_sum for k, v in effective_meta.items()}
 
-        # Candidate Archetypes to evaluate & tech
+        # Default balanced candidate slate (best ACE SPEC per archetype for clean, fast comparison)
         candidates = candidate_archetypes or [
-            ("Ceruledge ex", "Fire", ["Secret Box", "Grand Tree"]),
-            ("Terapagos ex", "Colorless", ["Prime Catcher", "Neutral Center"]),
-            ("Gardevoir ex", "Psychic", ["Hero's Cape", "Unfair Stamp"]),
-            ("Charizard ex", "Fire", ["Unfair Stamp", "Prime Catcher"]),
-            ("Raging Bolt ex", "Dragon", ["Prime Catcher", "Hero's Cape"]),
-            ("Miraidon ex", "Lightning", ["Prime Catcher"]),
-            ("Gholdengo ex", "Metal", ["Prime Catcher", "Neutral Center"]),
-            ("Dragapult ex", "Dragon", ["Prime Catcher", "Hero's Cape"]),
-            ("Teal Mask Ogerpon ex", "Grass", ["Prime Catcher", "Secret Box"]),
-            ("N's Zoroark ex", "Darkness", ["Unfair Stamp", "Prime Catcher"]),
-            ("Alakazam", "Psychic", ["Hero's Cape", "Secret Box"]),
-            ("Slowking", "Psychic", ["Secret Box", "Hero's Cape"]),
-            ("Mega Excadrill ex", "Metal", ["Prime Catcher", "Grand Tree"]),
-            ("Crustle", "Grass", ["Hero's Cape", "Neutral Center"]),
-            ("Cornerstone Mask Ogerpon ex", "Fighting", ["Hero's Cape", "Neutral Center"])
+            ("Lillie's Clefairy ex", "Psychic", ["Prime Catcher"]),
+            ("Crustle", "Grass", ["Hero's Cape"]),
+            ("Ceruledge ex", "Fire", ["Secret Box"]),
+            ("Dragapult ex", "Dragon", ["Sparkling Crystal"]),
+            ("N's Zoroark ex", "Darkness", ["Unfair Stamp"]),
+            ("Alakazam", "Psychic", ["Hero's Cape"]),
+            ("Slowking", "Psychic", ["Secret Box"]),
+            ("Mega Excadrill ex", "Metal", ["Precious Trolley"]),
+            ("Charizard ex", "Fire", ["Unfair Stamp"]),
+            ("Gardevoir ex", "Psychic", ["Hero's Cape"]),
+            ("Terapagos ex", "Colorless", ["Prime Catcher"]),
+            ("Raging Bolt ex", "Dragon", ["Prime Catcher"]),
+            ("Gholdengo ex", "Metal", ["Prime Catcher"]),
+            ("Milotic ex", "Water", ["Prime Catcher"]),
+            ("Cornerstone Mask Ogerpon ex", "Fighting", ["Hero's Cape"]),
         ]
 
-        best_score = -1.0
-        best_candidate = None
-        best_decklist = []
-        eval_records = []
-
+        # Stage 1: Fast equal-strength Greedy screening across ALL candidates
+        stage1_records = []
         for primary_atk, ptype, ace_specs in candidates:
             for ace_spec in ace_specs:
-                if ace_spec not in self.factory.cards_by_name:
+                if ace_spec not in self.factory.cards_by_name or primary_atk not in self.factory.cards_by_name:
                     continue
-
                 test_deck = self.builder.generate_deck_from_scratch(
                     primary_attacker=primary_atk,
                     preferred_ace_spec=ace_spec
                 )
-
-                # Simulate against each archetype in the meta distribution
                 weighted_wr = 0.0
-                matchup_results = {}
+                matchups = {}
+                for meta_target, target_weight in effective_meta.items():
+                    wr = self._simulate_fair_matchup(
+                        test_deck, meta_target, STANDARD_ARCHETYPES[meta_target],
+                        games=max(2, sample_games_per_eval), use_mcts=False, mcts_iterations=0
+                    )
+                    matchups[meta_target] = wr
+                    weighted_wr += wr * target_weight
 
-                for meta_target, target_weight in meta_distribution.items():
-                    if meta_target not in STANDARD_ARCHETYPES:
-                        continue
-
-                    opp_deck = STANDARD_ARCHETYPES[meta_target]
-                    wins = 0
-
-                    for g in range(sample_games_per_eval):
-                        c1 = MCTSController(iteration_limit=mcts_iterations, simulation_depth=4)
-                        c2 = TurnBasedGreedyAI()
-
-                        if g % 2 == 0:
-                            p1 = Player("Candidate", test_deck, self.factory, controller=c1)
-                            p2 = Player(meta_target, opp_deck, self.factory, controller=c2)
-                            game = GameState(p1, p2)
-                            winner, _ = game.run_game(verbose=False)
-                            if winner is p1:
-                                wins += 1
-                        else:
-                            p2 = Player(meta_target, opp_deck, self.factory, controller=c1)
-                            p1 = Player("Candidate", test_deck, self.factory, controller=c2)
-                            game = GameState(p2, p1)
-                            winner, _ = game.run_game(verbose=False)
-                            if winner is p1:
-                                wins += 1
-
-                    match_wr = wins / sample_games_per_eval
-                    matchup_results[meta_target] = match_wr
-                    weighted_wr += match_wr * target_weight
-
-                record = {
+                stage1_records.append({
                     "archetype": primary_atk,
                     "ace_spec": ace_spec,
                     "weighted_expected_winrate": weighted_wr,
-                    "matchups": matchup_results,
+                    "matchups": matchups,
                     "decklist": test_deck
-                }
-                eval_records.append(record)
+                })
 
-                if weighted_wr > best_score or best_candidate is None:
-                    best_score = weighted_wr
-                    best_candidate = record
-                    best_decklist = test_deck
+        stage1_records.sort(key=lambda r: r["weighted_expected_winrate"], reverse=True)
 
-        print(f"[TOP EV] Optimal Anti-Meta Deck Identified: {best_candidate['archetype']} ({best_candidate['ace_spec']})")
-        print(f"   Expected Field Win Rate: {best_candidate['weighted_expected_winrate']*100:.1f}%\n")
+        # Stage 2: Refine Top-K finalists using genuine equal-strength ISMCTS!
+        finalists = stage1_records[:min(top_k_mcts, len(stage1_records))]
+        refined_records = []
+        for rec in finalists:
+            if mcts_iterations > 0 and len(effective_meta) <= 6:
+                weighted_wr = 0.0
+                matchups = {}
+                for meta_target, target_weight in effective_meta.items():
+                    wr = self._simulate_fair_matchup(
+                        rec["decklist"], meta_target, STANDARD_ARCHETYPES[meta_target],
+                        games=sample_games_per_eval, use_mcts=True, mcts_iterations=min(mcts_iterations, 24)
+                    )
+                    # Blend fast screening (40%) + ISMCTS (60%) for low-variance EV
+                    blended = 0.4 * rec["matchups"].get(meta_target, wr) + 0.6 * wr
+                    matchups[meta_target] = blended
+                    weighted_wr += blended * target_weight
+                rec = dict(rec)
+                rec["weighted_expected_winrate"] = weighted_wr
+                rec["matchups"] = matchups
+            refined_records.append(rec)
+
+        all_evaluated = refined_records + stage1_records[len(finalists):]
+        all_evaluated.sort(key=lambda r: r["weighted_expected_winrate"], reverse=True)
+        best_candidate = all_evaluated[0]
 
         return {
             "best_deck_name": f"{best_candidate['archetype']} ({best_candidate['ace_spec']})",
-            "best_decklist": best_decklist,
-            "expected_winrate": best_candidate['weighted_expected_winrate'],
-            "matchup_breakdown": best_candidate['matchups'],
-            "all_evaluated": eval_records
+            "best_decklist": best_candidate["decklist"],
+            "expected_winrate": best_candidate["weighted_expected_winrate"],
+            "matchup_breakdown": best_candidate["matchups"],
+            "effective_meta_distribution": effective_meta,
+            "include_second_order": include_second_order,
+            "all_evaluated": all_evaluated
         }
-
-

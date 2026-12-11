@@ -99,6 +99,19 @@ class TestVulpixMasterSuite(unittest.TestCase):
         self.assertIn("donts", plan)
         self.assertGreater(len(plan["dos"]), 0)
 
+    def test_meta_gauntlet_true_mulligan_rate_and_fair_eval(self):
+        """Regression test: MetaGauntlet reports real mulligan rate (not stuck at 100%) with equal-AI testing."""
+        deck = STANDARD_ARCHETYPES["Teal Mask / Lillie's Clefairy"]
+        report = self.gauntlet.run_gauntlet(
+            custom_deck=deck,
+            custom_deck_name="Teal Mask / Lillie's Clefairy",
+            games_per_matchup=2,
+            ai_tier="Casual",
+            opponent_subset=["Dragapult ex", "Charizard ex"]
+        )
+        self.assertEqual(len(report["matchup_breakdown"]), 2)
+        self.assertLess(report["mulligan_rate"], 100.0)
+
 
 if __name__ == '__main__':
     unittest.main()
