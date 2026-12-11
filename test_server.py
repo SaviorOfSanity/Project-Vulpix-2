@@ -198,6 +198,25 @@ class TestVulpixServerAPI(unittest.TestCase):
         act_res = self._post('/api/match/action', {"session_id": sid, "move_index": 0, "grade_move": True})
         self.assertTrue(act_res["success"])
 
+    def test_post_run_ai_audit_and_replay_match(self):
+        audit_res = self._post('/api/run_ai_audit', {"puzzle_iterations": 80, "include_ladder": False})
+        self.assertTrue(audit_res["success"])
+        self.assertTrue(audit_res["audit"]["layer1_leak_audit"]["passed"])
+        self.assertTrue(audit_res["audit"]["layer2_zero_sum"]["passed"])
+        self.assertGreaterEqual(audit_res["audit"]["layer3_puzzles"]["score_passed"], 9)
+
+        replay_res = self._post('/api/replay_match', {
+            "deck1_name": "Mega Lopunny ex / Dusknoir",
+            "deck2_name": "Dragapult ex",
+            "tier1": "Competitor",
+            "tier2": "Casual",
+            "mcts_iterations": 25,
+            "max_turns": 12
+        })
+        self.assertTrue(replay_res["success"])
+        self.assertGreater(len(replay_res["replay"]["steps"]), 0)
+        self.assertGreater(replay_res["replay"]["mcts_decisions"], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

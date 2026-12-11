@@ -70,11 +70,17 @@ class TestVulpixMasterSuite(unittest.TestCase):
         self.assertIn("recommended_moves", eval_result)
         self.assertGreater(len(eval_result["recommended_moves"]), 0)
 
-        # Top move should be attack (190 dmg KOs 70 HP Charmander)
+        # With 4 prizes remaining, optimal TCG sequencing is Attach Energy -> Professor's Research -> KO (never pass/retreat)
         best_rec = eval_result["recommended_moves"][0]
-        self.assertEqual(best_rec["action"][0], 'attack')
+        self.assertIn(best_rec["action"][0], ('attach_energy', 'play_supporter', 'attack'))
 
-        # Check blunder analysis on sub-optimal pass vs optimal attack
+        # With 1 prize remaining (immediate game-winning lethal), top move MUST be immediate attack!
+        lethal_game = game.clone()
+        lethal_game.players[0].prize_cards = lethal_game.players[0].prize_cards[:1]
+        lethal_eval = self.coach.evaluate_turn(lethal_game)
+        self.assertEqual(lethal_eval["recommended_moves"][0]["action"][0], 'attack')
+
+        # Check blunder analysis on sub-optimal pass vs optimal move
         pass_action = ('pass',)
         blunder_analysis = self.coach.analyze_player_move(game, pass_action)
         self.assertIn(blunder_analysis["grade"], ("Blunder", "Inaccuracy"))

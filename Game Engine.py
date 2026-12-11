@@ -480,8 +480,8 @@ class TrainerCard(Card):
                 best_idx = idx
         return best_idx
 
-    def use_effect(self, game_state, player, verbose: bool = True):
-        """Executes the specific trainer card effect."""
+    def use_effect(self, game_state, player, verbose: bool = True, target_args: tuple = ()):
+        """Executes the specific trainer card effect (supporting explicit ISMCTS target_args when provided)."""
         if verbose:
             ace_str = " [ACE SPEC]" if self.is_ace_spec else ""
             print(f"Using {self.name}{ace_str}: {self.effect_description}")
@@ -491,22 +491,28 @@ class TrainerCard(Card):
         # --- ACE SPEC ITEMS ---
         if self.name == "Prime Catcher":
             if opp.bench and player.bench:
-                # 1. Gust best opponent target
-                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                # 1. Gust opponent target (explicit target_args[0] or smart heuristic)
+                if len(target_args) >= 1 and 0 <= target_args[0] < len(opp.bench):
+                    gust_idx = target_args[0]
+                else:
+                    gust_idx = self._choose_best_gust_index(game_state, player, opp)
                 opp_swapped = opp.bench.pop(gust_idx)
                 opp.bench.append(opp.active_pokemon)
                 opp.active_pokemon.clear_special_conditions()
                 opp.active_pokemon = opp_swapped
 
-                # 2. Switch own active to best ready attacker on bench
-                best_my_idx = max(
-                    range(len(player.bench)),
-                    key=lambda idx: (
-                        len(player.bench[idx].attached_energy) * 30
-                        + (50 if player.bench[idx].is_rule_box else 0)
-                        - player.bench[idx].damage_counters * 0.2
+                # 2. Switch own active (explicit target_args[1] or smart heuristic)
+                if len(target_args) >= 2 and 0 <= target_args[1] < len(player.bench):
+                    best_my_idx = target_args[1]
+                else:
+                    best_my_idx = max(
+                        range(len(player.bench)),
+                        key=lambda idx: (
+                            len(player.bench[idx].attached_energy) * 30
+                            + (50 if player.bench[idx].is_rule_box else 0)
+                            - player.bench[idx].damage_counters * 0.2
+                        )
                     )
-                )
                 my_swapped = player.bench.pop(best_my_idx)
                 player.bench.append(player.active_pokemon)
                 player.active_pokemon.clear_special_conditions()
@@ -639,6 +645,7 @@ class TrainerCard(Card):
             # Put picked cards on top of deck (picked[0] on very top)
             for card in reversed(picked):
                 player.deck.insert(0, card)
+            player.known_top_deck_count = len(picked)
             if verbose and picked:
                 print(f"  Ciphermaniac's Codebreaking stacked {', '.join(c.name for c in picked)} on top of deck.")
 
@@ -697,7 +704,10 @@ class TrainerCard(Card):
 
         elif self.name == "Boss's Orders":
             if opp.bench:
-                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                if len(target_args) >= 1 and 0 <= target_args[0] < len(opp.bench):
+                    gust_idx = target_args[0]
+                else:
+                    gust_idx = self._choose_best_gust_index(game_state, player, opp)
                 swapped_in = opp.bench.pop(gust_idx)
                 opp.bench.append(opp.active_pokemon)
                 opp.active_pokemon.clear_special_conditions()
@@ -707,7 +717,10 @@ class TrainerCard(Card):
 
         elif self.name == "Counter Catcher":
             if opp.bench and len(player.prize_cards) > len(opp.prize_cards):
-                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                if len(target_args) >= 1 and 0 <= target_args[0] < len(opp.bench):
+                    gust_idx = target_args[0]
+                else:
+                    gust_idx = self._choose_best_gust_index(game_state, player, opp)
                 swapped_in = opp.bench.pop(gust_idx)
                 opp.bench.append(opp.active_pokemon)
                 opp.active_pokemon.clear_special_conditions()
@@ -809,14 +822,17 @@ class TrainerCard(Card):
 
         elif self.name == "Switch":
             if player.bench:
-                best_my_idx = max(
-                    range(len(player.bench)),
-                    key=lambda idx: (
-                        len(player.bench[idx].attached_energy) * 30
-                        + (50 if player.bench[idx].is_rule_box else 0)
-                        - player.bench[idx].damage_counters * 0.2
+                if len(target_args) >= 1 and 0 <= target_args[0] < len(player.bench):
+                    best_my_idx = target_args[0]
+                else:
+                    best_my_idx = max(
+                        range(len(player.bench)),
+                        key=lambda idx: (
+                            len(player.bench[idx].attached_energy) * 30
+                            + (50 if player.bench[idx].is_rule_box else 0)
+                            - player.bench[idx].damage_counters * 0.2
+                        )
                     )
-                )
                 swapped = player.bench.pop(best_my_idx)
                 player.bench.append(player.active_pokemon)
                 player.active_pokemon.clear_special_conditions()
@@ -884,6 +900,7 @@ class TrainerCard(Card):
                         best_idx = i
                 top_card = player.hand.pop(best_idx)
                 player.deck.insert(0, top_card)
+                player.known_top_deck_count = min(len(player.deck), player.known_top_deck_count + 1)
                 if verbose:
                     print(f"  Academy at Night placed {top_card.name} on top of {player.name}'s deck.")
 
@@ -1483,6 +1500,7 @@ class Player:
         self.controller = controller
         self.turns_taken = 0
         self.pokemon_ko_last_turn = False  # Tracked for Unfair Stamp & Fezandipiti ex Flip the Script
+        self.known_top_deck_count = 0  # Cards intentionally placed on top of deck (Academy at Night / Ciphermaniac)
 
         # Validate ACE SPEC rule (Max 1 ACE SPEC card per deck)
         ace_specs = [c for c in self.deck if c.is_ace_spec]
@@ -1504,12 +1522,15 @@ class Player:
 
     def shuffle_deck(self):
         random.shuffle(self.deck)
+        self.known_top_deck_count = 0
 
     def draw_cards(self, count: int = 1) -> list:
         drawn = []
         for _ in range(count):
             if self.deck:
                 drawn.append(self.deck.pop(0))
+                if self.known_top_deck_count > 0:
+                    self.known_top_deck_count -= 1
         self.hand.extend(drawn)
         return drawn
 
@@ -1554,6 +1575,7 @@ class Player:
         cloned.bench = [b.clone() for b in self.bench]
         cloned.turns_taken = self.turns_taken
         cloned.pokemon_ko_last_turn = self.pokemon_ko_last_turn
+        cloned.known_top_deck_count = self.known_top_deck_count
         return cloned
 
 
@@ -1910,8 +1932,29 @@ class GameState:
             moves.append(('pass',))
             return moves
 
-        # --- Hand Actions ---
+        # Helper: distinct bench signatures to avoid exploding identical-state combinations
+        def _distinct_bench_indices(bench_list):
+            seen_sigs = set()
+            idxs = []
+            for bi, b in enumerate(bench_list):
+                if not b:
+                    continue
+                sig = (b.name, b.damage_counters, len(b.attached_energy), b.attached_tool.name if b.attached_tool else None)
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    idxs.append(bi)
+            return idxs
+
+        opp_bench_idxs = _distinct_bench_indices(opponent.bench)
+        my_bench_idxs = _distinct_bench_indices(player.bench)
+
+        # --- Hand Actions (deduplicated by card name so duplicate copies in hand don't bloat branching factor!) ---
+        seen_hand_names = set()
         for i, card in enumerate(player.hand):
+            if card.name in seen_hand_names:
+                continue
+            seen_hand_names.add(card.name)
+
             if isinstance(card, PokemonCard):
                 if card.stage == "Basic" and len(player.bench) < max_bench:
                     moves.append(('play_pokemon', i))
@@ -1928,10 +1971,13 @@ class GameState:
                         continue
                     if card.name == "Counter Catcher":
                         if opponent.bench and len(player.prize_cards) > len(opponent.prize_cards):
-                            moves.append(('play_item', i))
+                            for ob in opp_bench_idxs:
+                                moves.append(('play_item', i, ob))
                     elif card.name == "Prime Catcher":
                         if opponent.bench and player.bench:
-                            moves.append(('play_item', i))
+                            for ob in opp_bench_idxs:
+                                for mb in my_bench_idxs:
+                                    moves.append(('play_item', i, ob, mb))
                     elif card.name == "Unfair Stamp":
                         if player.pokemon_ko_last_turn:
                             moves.append(('play_item', i))
@@ -1959,7 +2005,8 @@ class GameState:
                             moves.append(('play_item', i))
                     elif card.name == "Switch":
                         if player.bench:
-                            moves.append(('play_item', i))
+                            for mb in my_bench_idxs:
+                                moves.append(('play_item', i, mb))
                     elif card.name in ("Night Stretcher", "Super Rod", "Max Rod"):
                         has_rec = any(
                             isinstance(c, PokemonCard) or (isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
@@ -2008,7 +2055,8 @@ class GameState:
                     if can_play_supp:
                         if card.name == "Boss's Orders":
                             if opponent.bench:
-                                moves.append(('play_supporter', i))
+                                for ob in opp_bench_idxs:
+                                    moves.append(('play_supporter', i, ob))
                         elif card.name == "Professor Sada's Vitality":
                             has_anc = any(p and (p.is_ancient or p.tag == "Ancient") for p in ([player.active_pokemon] + player.bench))
                             has_be = any(isinstance(c, EnergyCard) and not getattr(c, 'is_special', False) for c in player.discard_pile)
@@ -2098,10 +2146,15 @@ class GameState:
                         if len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Cursed Blast":
-                        has_opp = opponent.active_pokemon is not None or len(opponent.bench) > 0
+                        battle_cage = (self.active_stadium and self.active_stadium.name == "Battle Cage")
                         # Don't self-wipe if this is our only Pokémon in play
-                        if has_opp and (target_idx != 0 or len(player.bench) > 0):
-                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                        if target_idx != 0 or len(player.bench) > 0:
+                            if opponent.active_pokemon and not opponent.active_pokemon.has_mist_energy():
+                                moves.append(('use_pokemon_ability', target_idx, ab_name, 0))
+                            if not battle_cage:
+                                for ob in opp_bench_idxs:
+                                    if not opponent.bench[ob].has_mist_energy():
+                                        moves.append(('use_pokemon_ability', target_idx, ab_name, ob + 1))
                     elif ab_name == "Run Errand":
                         if target_idx == 0 and len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
@@ -2171,7 +2224,7 @@ class GameState:
 
         elif action_type == 'play_item':
             card_to_play = player.hand.pop(move[1])
-            card_to_play.use_effect(self, player, verbose)
+            card_to_play.use_effect(self, player, verbose, target_args=move[2:])
             player.discard_pile.append(card_to_play)
             return False
 
@@ -2374,18 +2427,28 @@ class GameState:
             elif ab_name == "Cursed Blast":
                 blast_dmg = 130 if target.name == "Dusknoir" else 50
                 battle_cage = (self.active_stadium and self.active_stadium.name == "Battle Cage")
-                # Battle Cage prevents damage counters from being placed on Benched Pokémon!
-                opp_targets = [
-                    p for p in ([opponent.active_pokemon] + ([] if battle_cage else opponent.bench))
-                    if p and not p.has_mist_energy()
-                ]
-                if opp_targets:
-                    # Target a Pokémon that this blast can KO (preferring highest prize yield), else Active
-                    ko_targets = [p for p in opp_targets if (p.get_effective_max_hp() - p.damage_counters) <= blast_dmg]
-                    if ko_targets:
-                        chosen_opp = max(ko_targets, key=lambda p: p.prize_yield)
-                    else:
-                        chosen_opp = opponent.active_pokemon if opponent.active_pokemon in opp_targets else opp_targets[0]
+                chosen_opp = None
+                if len(move) >= 4:
+                    opp_t_idx = move[3]
+                    if opp_t_idx == 0 and opponent.active_pokemon and not opponent.active_pokemon.has_mist_energy():
+                        chosen_opp = opponent.active_pokemon
+                    elif opp_t_idx > 0 and not battle_cage and (opp_t_idx - 1) < len(opponent.bench):
+                        cand_b = opponent.bench[opp_t_idx - 1]
+                        if not cand_b.has_mist_energy():
+                            chosen_opp = cand_b
+                if chosen_opp is None:
+                    # Battle Cage prevents damage counters from being placed on Benched Pokémon!
+                    opp_targets = [
+                        p for p in ([opponent.active_pokemon] + ([] if battle_cage else opponent.bench))
+                        if p and not p.has_mist_energy()
+                    ]
+                    if opp_targets:
+                        ko_targets = [p for p in opp_targets if (p.get_effective_max_hp() - p.damage_counters) <= blast_dmg]
+                        if ko_targets:
+                            chosen_opp = max(ko_targets, key=lambda p: p.prize_yield)
+                        else:
+                            chosen_opp = opponent.active_pokemon if opponent.active_pokemon in opp_targets else opp_targets[0]
+                if chosen_opp:
                     chosen_opp.apply_damage(blast_dmg, verbose)
                     if verbose:
                         print(f"  Cursed Blast placed {blast_dmg} damage on {chosen_opp.name}!")
@@ -2471,7 +2534,7 @@ class GameState:
 
         elif action_type == 'play_supporter':
             card_to_play = player.hand.pop(move[1])
-            card_to_play.use_effect(self, player, verbose)
+            card_to_play.use_effect(self, player, verbose, target_args=move[2:])
             player.discard_pile.append(card_to_play)
             self.supporter_played_this_turn = True
             return False
@@ -2598,6 +2661,11 @@ class GameState:
                         continue
                     est = self.estimate_attack_damage(attacker, opponent.active_pokemon, sub_atk, player, opponent, _recurse=False)
                     est += sub_atk.get("bench_damage", 0)
+                    # Don't discard all energy with Flamebody Cannon if a non-discard attack (Virtuous Flame / Rampaging Thunder) is strong or KOs
+                    if sub_atk.get("discard_all_energy", False):
+                        opp_rem = (opponent.active_pokemon.get_effective_max_hp() - opponent.active_pokemon.damage_counters) if opponent.active_pokemon else 999
+                        if est < opp_rem:
+                            est -= 40
                     if est > best_dmg:
                         best_dmg = est
                         best_atk = sub_atk
@@ -3282,17 +3350,96 @@ class TurnBasedGreedyAI:
         opp = game_state.get_opponent_player()
         in_play = [player.active_pokemon] + player.bench
 
-        # 1. High-value Draw / Search / Setup Abilities first
+        # 0. Immediate Game-Winning Lethal Check (never shuffle hand or delay when an immediate attack wins the game!)
+        best_attack, best_dmg = self._best_attack_move(game_state, legal_moves)
+        if best_attack and opp.active_pokemon and player.active_pokemon:
+            atk_obj = player.active_pokemon.attacks[best_attack[1]]
+            rem_hp_now = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+            direct_dmg = game_state.estimate_attack_damage(player.active_pokemon, opp.active_pokemon, atk_obj, player, opp)
+            prizes_if_ko = opp.active_pokemon.prize_yield + atk_obj.get('extra_prizes', 0)
+            if direct_dmg >= rem_hp_now and (prizes_if_ko >= len(player.prize_cards) or len(opp.bench) == 0):
+                return best_attack
+
+        # 0b. Immediate 2-Step Lethal via Retreat / Switch / Boss's Orders / Prime Catcher / Counter Catcher / Cursed Blast!
+        if opp.active_pokemon:
+            rem_active_hp = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+            # Check if retreating or Switch into a bench attacker immediately wins the game
+            for move in legal_moves:
+                if move[0] == 'retreat' or (move[0] == 'play_item' and player.hand[move[1]].name == "Switch" and len(move) >= 3):
+                    b_idx = move[1] if move[0] == 'retreat' else move[2]
+                    if 0 <= b_idx < len(player.bench):
+                        cand = player.bench[b_idx]
+                        if cand.attacks:
+                            was_m = cand.moved_to_active_this_turn
+                            cand.moved_to_active_this_turn = True
+                            for a in cand.attacks:
+                                if cand.can_afford(a['cost'], game_state, player, a['name']):
+                                    d = game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp)
+                                    if d >= rem_active_hp and (opp.active_pokemon.prize_yield + a.get('extra_prizes', 0) >= len(player.prize_cards) or len(opp.bench) == 0):
+                                        cand.moved_to_active_this_turn = was_m
+                                        return move
+                            cand.moved_to_active_this_turn = was_m
+
+            # Check if Boss's Orders / Counter Catcher / Prime Catcher gusts a bench Pokémon for an immediate game-winning KO!
+            for move in legal_moves:
+                is_boss = (move[0] == 'play_supporter' and player.hand[move[1]].name == "Boss's Orders" and len(move) >= 3)
+                is_cc = (move[0] == 'play_item' and player.hand[move[1]].name == "Counter Catcher" and len(move) >= 3)
+                is_pc = (move[0] == 'play_item' and player.hand[move[1]].name == "Prime Catcher" and len(move) >= 4)
+                if is_boss or is_cc or is_pc:
+                    ob_idx = move[2]
+                    if 0 <= ob_idx < len(opp.bench):
+                        tgt_opp = opp.bench[ob_idx]
+                        tgt_hp = max(10, tgt_opp.get_effective_max_hp() - tgt_opp.damage_counters)
+                        atk_cand = player.bench[move[3]] if (is_pc and move[3] < len(player.bench)) else player.active_pokemon
+                        if atk_cand and atk_cand.attacks:
+                            was_m = atk_cand.moved_to_active_this_turn
+                            if is_pc:
+                                atk_cand.moved_to_active_this_turn = True
+                            for a in atk_cand.attacks:
+                                if atk_cand.can_afford(a['cost'], game_state, player, a['name']):
+                                    d = game_state.estimate_attack_damage(atk_cand, tgt_opp, a, player, opp)
+                                    if d >= tgt_hp and (tgt_opp.prize_yield + a.get('extra_prizes', 0) >= len(player.prize_cards)):
+                                        atk_cand.moved_to_active_this_turn = was_m
+                                        return move
+                            atk_cand.moved_to_active_this_turn = was_m
+
+            # Check if Cursed Blast (when safe on prizes) immediately wins or unlocks game-winning KO on Active!
+            for move in legal_moves:
+                if move[0] == 'use_pokemon_ability' and move[2] == "Cursed Blast" and len(move) >= 4:
+                    src = in_play[move[1]]
+                    blast_dmg = 130 if src and src.name == "Dusknoir" else 50
+                    opp_t_idx = move[3]
+                    opp_tgt = opp.active_pokemon if opp_t_idx == 0 else (opp.bench[opp_t_idx - 1] if (opp_t_idx - 1) < len(opp.bench) else None)
+                    if not opp_tgt:
+                        continue
+                    tgt_hp = max(10, opp_tgt.get_effective_max_hp() - opp_tgt.damage_counters)
+                    direct_ko_wins = (blast_dmg >= tgt_hp and opp_tgt.prize_yield >= len(player.prize_cards))
+                    # Never self-KO if opponent has 1 prize left unless we win simultaneously!
+                    if len(opp.prize_cards) <= 1 and not direct_ko_wins:
+                        continue
+                    if direct_ko_wins:
+                        return move
+                    # Enables immediate Active KO that wouldn't KO otherwise
+                    if opp_t_idx == 0 and best_dmg > 0 and best_dmg < rem_active_hp and (best_dmg + blast_dmg) >= rem_active_hp:
+                        if opp.active_pokemon.prize_yield >= len(player.prize_cards) or opp.active_pokemon.prize_yield >= 2:
+                            return move
+
+        # 1. High-value Draw / Search / Setup Abilities first (with Deck-Out Safety Guard!)
         priority_abilities = {
             "Flip the Script", "Squawk and Seize", "Quick Search", "Tandem Unit",
             "Run Errand", "Coin Bonus", "Recon Directive", "Teal Dance",
             "Ripening Charge", "Boom Boom Groove", "Seething Spirit", "Fan Call",
             "Metal Maker", "Trade", "Refinement", "Run Away Draw", "Adrena-Brain", "Toxic Powder"
         }
+        draw_abilities = {"Flip the Script", "Squawk and Seize", "Run Errand", "Coin Bonus", "Recon Directive", "Teal Dance", "Trade", "Refinement", "Run Away Draw"}
         for move in legal_moves:
             if move[0] == 'use_pokemon_ability' and move[2] in priority_abilities:
-                # Don't discard a huge hand with Squawk and Seize if we already have >= 5 cards
-                if move[2] == "Squawk and Seize" and len(player.hand) >= 5:
+                ab_n = move[2]
+                if ab_n == "Squawk and Seize" and (len(player.hand) >= 5 or len(player.deck) <= 10):
+                    continue
+                if ab_n in draw_abilities and len(player.deck) <= 6:
+                    continue
+                if ab_n in ("Trade", "Refinement") and len(player.hand) >= 7 and len(player.deck) <= 14:
                     continue
                 return move
 
@@ -3306,7 +3453,7 @@ class TurnBasedGreedyAI:
                     if scales_with_dmg or needs_energy:
                         return move
 
-        # 2. Search / Setup Items & Stadiums before Energy/Supporter commitment
+        # 2. Search / Setup Items & Stadiums before Energy/Supporter commitment (respect deck-out guard!)
         setup_items = {
             "Precious Trolley", "Buddy-Buddy Poffin", "Nest Ball", "Rare Candy",
             "Ultra Ball", "Master Ball", "Secret Box", "Earthen Vessel",
@@ -3315,8 +3462,14 @@ class TurnBasedGreedyAI:
             "Poké Pad", "Mega Signal", "N's PP Up", "Brilliant Blender",
             "Pokégear 3.0", "Sacred Ash", "Energy Retrieval", "Energy Switch"
         }
+        deck_thin_items = {"Buddy-Buddy Poffin", "Nest Ball", "Ultra Ball", "Master Ball", "Secret Box", "Earthen Vessel", "Poké Pad", "Mega Signal", "Brilliant Blender", "Pokégear 3.0", "Bug Catching Set", "Dusk Ball"}
         for move in legal_moves:
             if move[0] == 'play_item' and player.hand[move[1]].name in setup_items:
+                iname = player.hand[move[1]].name
+                if iname in deck_thin_items and len(player.deck) <= 5:
+                    continue
+                if iname == "Brilliant Blender" and len(player.deck) <= 12:
+                    continue
                 return move
 
         # 3. Bench Basics & Evolve
@@ -3343,23 +3496,18 @@ class TurnBasedGreedyAI:
                 if not tgt:
                     continue
                 score = 0.0
-                # Jet Energy to a bench attacker switches it active
                 if getattr(e_card, 'on_attach_switch', False) and m[2] > 0:
                     score += 60 if tgt.is_rule_box or len(tgt.attached_energy) > 0 else -10
-                # Prefer Active if Active needs energy for an attack
                 needs = any(not tgt.can_afford(a['cost'], game_state, player, a['name']) for a in tgt.attacks)
                 if needs:
                     score += 80
                 if m[2] == 0:
                     score += 35
-                # Type synergy with attack costs
                 needed_types = {c for a in tgt.attacks for c in a['cost'] if c != EnergyType.COLORLESS}
-                if e_card.energy_type in needed_types or getattr(e_card, 'is_rainbow', False) or getattr(e_card, 'is_reversal', False):
+                if e_card.energy_type in needed_types or getattr(e_card, 'is_rainbow', False) or getattr(e_card, 'is_reversal', False) or (getattr(e_card, 'is_basic_rainbow', False) and tgt.stage == "Basic"):
                     score += 50
-                # Extra bonus for Mega Excadrill ex up to 5 energy
                 if tgt.name == "Mega Excadrill ex" and tgt.get_total_energy_units(game_state, player) < 5:
                     score += 70
-                # Bonus for Munkidori needing Darkness Energy for Adrena-Brain
                 if tgt.name == "Munkidori" and e_card.energy_type == EnergyType.DARKNESS and not any(e.energy_type == EnergyType.DARKNESS for e in tgt.attached_energy):
                     score += 90
                 if score > best_e_score:
@@ -3399,11 +3547,34 @@ class TurnBasedGreedyAI:
                     best_t_move = m
             return best_t_move
 
-        # 7. Supporters (draw/acceleration first, gust when beneficial)
+        # 7. Supporters (draw/acceleration first; smart Boss's Orders target selection when gusting secures a KO or bypasses a wall)
         supporter_moves = [m for m in legal_moves if m[0] == 'play_supporter']
         if supporter_moves:
-            # Prefer non-Boss supporters unless Boss secures a big KO or bypasses a wall
+            boss_moves = [m for m in supporter_moves if player.hand[m[1]].name == "Boss's Orders"]
             non_boss = [m for m in supporter_moves if player.hand[m[1]].name != "Boss's Orders"]
+
+            # Check if Boss's Orders bypasses a wall (best_dmg == 0) or secures a higher-prize KO on bench
+            if boss_moves and player.active_pokemon and opp.bench:
+                best_boss = None
+                best_boss_val = -1e9
+                for bm in boss_moves:
+                    ob = bm[2] if len(bm) >= 3 else 0
+                    if ob >= len(opp.bench):
+                        continue
+                    b_tgt = opp.bench[ob]
+                    b_hp = max(10, b_tgt.get_effective_max_hp() - b_tgt.damage_counters)
+                    b_dmg = max(
+                        (game_state.estimate_attack_damage(player.active_pokemon, b_tgt, a, player, opp)
+                         for a in player.active_pokemon.attacks if player.active_pokemon.can_afford(a['cost'], game_state, player, a['name'])),
+                        default=0
+                    )
+                    val = (b_tgt.prize_yield * 300 if b_dmg >= b_hp and b_dmg > 0 else b_dmg) + b_tgt.prize_yield * 40
+                    if val > best_boss_val and (b_dmg >= b_hp or (best_dmg == 0 and b_dmg > 0)):
+                        best_boss_val = val
+                        best_boss = bm
+                if best_boss:
+                    return best_boss
+
             if non_boss:
                 supp_order = [
                     "Professor Sada's Vitality", "Crispin", "Dawn", "Hilda", "Arven",
@@ -3414,50 +3585,108 @@ class TurnBasedGreedyAI:
                 non_boss.sort(key=lambda m: supp_order.index(player.hand[m[1]].name) if player.hand[m[1]].name in supp_order else 99)
                 chosen_s = non_boss[0]
                 chosen_name = player.hand[chosen_s[1]].name
+                # Don't deck ourselves out with draw-discard Supporters when deck is low!
+                if chosen_name in ("Professor's Research", "Carmine") and len(player.deck) <= 10:
+                    chosen_s = None
+                elif chosen_name in ("Lillie's Determination", "Judge", "Iono") and (len(player.deck) + len(player.hand)) <= 8:
+                    chosen_s = None
                 # Don't discard/shuffle away a huge Alakazam hand
-                if not (chosen_name in ("Professor's Research", "Carmine", "Judge", "Iono") and any(p and p.name == "Alakazam" for p in in_play) and len(player.hand) >= 7):
+                elif chosen_name in ("Professor's Research", "Carmine", "Judge", "Iono") and any(p and p.name == "Alakazam" for p in in_play) and len(player.hand) >= 6:
+                    chosen_s = None
+                if chosen_s is not None:
                     return chosen_s
-            else:
-                return supporter_moves[0]
 
-        # 8. Remaining Disruption / Gust Items
+        # 8. Remaining Disruption / Smart Gust Items (Unfair Stamp, Dangerous Laser, Prime Catcher, Counter Catcher)
         for move in legal_moves:
             if move[0] == 'play_item':
                 item_name = player.hand[move[1]].name
-                if item_name in ("Unfair Stamp", "Dangerous Laser", "Prime Catcher", "Counter Catcher"):
+                if item_name in ("Unfair Stamp", "Dangerous Laser"):
                     return move
+        gust_items = [m for m in legal_moves if m[0] == 'play_item' and player.hand[m[1]].name in ("Prime Catcher", "Counter Catcher")]
+        if gust_items and opp.bench:
+            best_g = None
+            best_gv = -1e9
+            for gm in gust_items:
+                ob = gm[2] if len(gm) >= 3 else 0
+                if ob >= len(opp.bench):
+                    continue
+                b_tgt = opp.bench[ob]
+                b_hp = max(10, b_tgt.get_effective_max_hp() - b_tgt.damage_counters)
+                atk_cand = player.bench[gm[3]] if (len(gm) >= 4 and gm[3] < len(player.bench)) else player.active_pokemon
+                b_dmg = 0
+                if atk_cand and atk_cand.attacks:
+                    was_m = atk_cand.moved_to_active_this_turn
+                    if len(gm) >= 4:
+                        atk_cand.moved_to_active_this_turn = True
+                    b_dmg = max(
+                        (game_state.estimate_attack_damage(atk_cand, b_tgt, a, player, opp)
+                         for a in atk_cand.attacks if atk_cand.can_afford(a['cost'], game_state, player, a['name'])),
+                        default=0
+                    )
+                    atk_cand.moved_to_active_this_turn = was_m
+                if b_dmg >= b_hp or (best_dmg == 0 and b_dmg > 0):
+                    val = b_tgt.prize_yield * 300 + b_dmg
+                    if val > best_gv:
+                        best_gv = val
+                        best_g = gm
+            if best_g:
+                return best_g
 
-        # 9. Cursed Blast if it KOs something or enables a KO this turn
-        for move in legal_moves:
-            if move[0] == 'use_pokemon_ability' and move[2] == "Cursed Blast":
-                return move
-
-        # 10. Evaluate Active Attack vs Smart Retreat (including Mega Lopunny ex Gale Thrust +170 switch-in!)
-        best_attack, best_dmg = self._best_attack_move(game_state, legal_moves)
-
-        if opp.active_pokemon:
+        # 9. Smart Cursed Blast (ONLY if safe on prizes AND it either KOs a target or unlocks a KO on Active!)
+        if len(opp.prize_cards) > 1 and opp.active_pokemon:
+            rem_a = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+            best_cb = None
+            best_cb_val = 0
             for move in legal_moves:
-                if move[0] == 'retreat':
-                    cand = player.bench[move[1]]
-                    if cand.attacks:
-                        was_moved = cand.moved_to_active_this_turn
-                        cand.moved_to_active_this_turn = True
-                        cand_best = max(
-                            (game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp)
-                             for a in cand.attacks if cand.can_afford(a['cost'], game_state, player, a['name'])),
-                            default=0
-                        )
-                        cand.moved_to_active_this_turn = was_moved
-                        if cand_best > best_dmg + 40 or (best_dmg == 0 and cand_best > 0):
-                            return move
+                if move[0] == 'use_pokemon_ability' and move[2] == "Cursed Blast":
+                    src = in_play[move[1]]
+                    blast_dmg = 130 if src and src.name == "Dusknoir" else 50
+                    ot = move[3] if len(move) >= 4 else 0
+                    tgt = opp.active_pokemon if ot == 0 else (opp.bench[ot - 1] if (ot - 1) < len(opp.bench) else None)
+                    if not tgt:
+                        continue
+                    t_hp = max(10, tgt.get_effective_max_hp() - tgt.damage_counters)
+                    val = 0
+                    if blast_dmg >= t_hp:
+                        val = tgt.prize_yield * 200
+                    elif ot == 0 and best_dmg > 0 and best_dmg < rem_a and (best_dmg + blast_dmg) >= rem_a:
+                        val = opp.active_pokemon.prize_yield * 180
+                    if val > best_cb_val:
+                        best_cb_val = val
+                        best_cb = move
+            if best_cb:
+                return best_cb
+
+        # 10. Evaluate Active Attack vs Smart Retreat / Switch (including Mega Lopunny ex Gale Thrust +170 switch-in!)
+        if opp.active_pokemon:
+            best_swap = None
+            best_swap_dmg = best_dmg
+            for move in legal_moves:
+                is_ret = (move[0] == 'retreat')
+                is_sw = (move[0] == 'play_item' and player.hand[move[1]].name == "Switch" and len(move) >= 3)
+                if is_ret or is_sw:
+                    b_idx = move[1] if is_ret else move[2]
+                    if 0 <= b_idx < len(player.bench):
+                        cand = player.bench[b_idx]
+                        if cand.attacks:
+                            was_moved = cand.moved_to_active_this_turn
+                            cand.moved_to_active_this_turn = True
+                            cand_best = max(
+                                (game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp)
+                                 for a in cand.attacks if cand.can_afford(a['cost'], game_state, player, a['name'])),
+                                default=0
+                            )
+                            cand.moved_to_active_this_turn = was_moved
+                            if (cand_best > best_swap_dmg + 40) or (best_dmg == 0 and cand_best > best_swap_dmg):
+                                best_swap_dmg = cand_best
+                                best_swap = move
+            if best_swap:
+                return best_swap
+
             if best_dmg == 0:
                 for move in legal_moves:
                     if move[0] == 'use_pokemon_ability' and move[2] == "Subjugating Chains":
                         return move
-                for move in legal_moves:
-                    if move[0] == 'play_item' and player.hand[move[1]].name == "Switch":
-                        if any(b.attacks and any(b.can_afford(a['cost'], game_state, player, a['name']) for a in b.attacks) for b in player.bench):
-                            return move
 
         if best_attack and best_dmg > 0:
             return best_attack
@@ -3469,71 +3698,144 @@ class TurnBasedGreedyAI:
 
 
 class MCTSNode:
-    def __init__(self, game_state: GameState, parent=None, move=None):
-        self.game_state = game_state
+    """
+    Single-Observer Information-Set MCTS (SO-ISMCTS) Node (Cowling, Powley & Whitehouse, 2012).
+    - Keyed by index-independent semantic action keys across determinizations (eliminating hand-index collisions).
+    - Tracks `availability_count` (n'(v)) for proper ISMCTS-UCB availability-aware selection.
+    - Stores tactical move priors `prior` P(a|s) for PUCT guidance without sacrificing asymptotic optimality.
+    """
+    def __init__(
+        self,
+        game_state: Optional[GameState] = None,
+        parent=None,
+        move=None,
+        action_key=None,
+        acting_player_idx: Optional[int] = None,
+        prior: float = 0.5
+    ):
+        self.game_state = game_state  # Kept for legacy callers; SO-ISMCTS passes sampled state down dynamically
         self.parent = parent
         self.move = move
-        self.children = []
+        self.action_key = action_key
+        self.acting_player_idx = (
+            acting_player_idx
+            if acting_player_idx is not None
+            else (game_state.active_player_index if game_state is not None else 0)
+        )
+        self.prior = prior
+        self.children: List["MCTSNode"] = []
+        self.children_by_key: Dict[tuple, "MCTSNode"] = {}
         self.visits = 0
-        self.total_score = 0.0
-        self.untried_moves = game_state.get_legal_moves()
+        self.availability_count = 0
+        self.total_score = 0.0  # Stored from parent's acting_player_idx perspective!
+        self.max_score = -float('inf')  # Best achieved score (prevents same-turn multi-action dilution)
+        self.untried_moves = game_state.get_legal_moves() if game_state is not None else []
 
-    def select_child(self, exploration_constant: float = 1.414):
+    def effective_q(self) -> float:
+        """
+        Multi-action TCG value estimate: on a SAME-PLAYER continuation node (no adversary
+        between move 1 and move 2), the acting player chooses the optimal follow-up rather than
+        averaging over exploratory blunders like `Retreat -> Pass`. Regularizes max-child value
+        with sample mean (75% best_sub + 25% mean_q) to damp Monte Carlo variance.
+        """
+        if self.visits == 0:
+            return 0.0
+        mean_q = self.total_score / self.visits
+        if self.parent is not None and self.acting_player_idx == self.parent.acting_player_idx and self.children:
+            best_sub = max((c.effective_q() for c in self.children if c.visits > 0), default=mean_q)
+            if best_sub > mean_q:
+                return 0.25 * mean_q + 0.75 * best_sub
+        return mean_q
+
+    def select_child_ismcts(
+        self,
+        available_keys: List[tuple],
+        exploration_constant: float = 0.65,
+        prior_weight: float = 0.55
+    ) -> Optional["MCTSNode"]:
+        """Availability-aware SO-ISMCTS UCB + decaying tactical prior selection."""
         best_score = -float('inf')
         best_child = None
-        current_player = self.game_state.get_active_player()
+        for k in available_keys:
+            child = self.children_by_key.get(k)
+            if child is None:
+                continue
+            child.availability_count += 1
+            if child.visits == 0:
+                return child
+            # child.effective_q() is ALWAYS from THIS node's acting_player_idx perspective!
+            q_val = child.effective_q()
+            explore = exploration_constant * math.sqrt(math.log(max(1, child.availability_count)) / child.visits)
+            prior_bonus = prior_weight * child.prior / (1.0 + child.visits)
+            ucb = q_val + explore + prior_bonus
+            if ucb > best_score:
+                best_score = ucb
+                best_child = child
+        return best_child
 
+    def select_child(self, exploration_constant: float = 1.414):
+        """Legacy UCB1 child selection preserved for unit-test compatibility."""
+        best_score = -float('inf')
+        best_child = None
         for child in self.children:
             if child.visits == 0:
                 return child
-
-            child_player = child.game_state.get_active_player()
-            child_avg = child.total_score / child.visits
-            exploit = child_avg if child_player == current_player else -child_avg
-            explore = exploration_constant * math.sqrt(math.log(self.visits) / child.visits)
-            ucb_score = exploit + explore
-
-            if ucb_score > best_score:
-                best_score = ucb_score
+            q_val = child.total_score / child.visits
+            explore = exploration_constant * math.sqrt(math.log(max(1, self.visits)) / child.visits)
+            if q_val + explore > best_score:
+                best_score = q_val + explore
                 best_child = child
-
         return best_child
 
     def expand(self):
+        """Legacy single-state expansion preserved for unit-test compatibility."""
         move = self.untried_moves.pop()
         new_state = self.game_state.clone()
         turn_ended = new_state.handle_action(move, verbose=False)
         if turn_ended and not new_state.game_over:
             new_state.switch_turns(verbose=False)
-
-        child = MCTSNode(new_state, parent=self, move=move)
+        child = MCTSNode(new_state, parent=self, move=move, acting_player_idx=new_state.active_player_index)
         self.children.append(child)
         return child
 
-    def backpropagate(self, score: float, perspective_player: Player):
+    def backpropagate(self, score_for_root: float, root_player_idx: int):
+        """
+        Backpropagates a zero-sum score in [-1, +1] (from `root_player_idx`'s perspective).
+        Each child's `total_score` accumulates value from its PARENT's acting player perspective,
+        so parent nodes always MAXIMIZE `child.total_score / child.visits` regardless of same-turn vs turn-switch!
+        """
+        if isinstance(root_player_idx, Player):
+            root_player_idx = 0 if (self.game_state and self.game_state.players[0] == root_player_idx) else 1
         node = self
         while node is not None:
             node.visits += 1
-            node_player = node.game_state.get_active_player()
-            if node_player == perspective_player:
-                node.total_score += score
-            else:
-                node.total_score -= score
+            if node.parent is not None:
+                chooser_idx = node.parent.acting_player_idx
+                signed = score_for_root if chooser_idx == root_player_idx else -score_for_root
+                node.total_score += signed
+                if signed > node.max_score:
+                    node.max_score = signed
             node = node.parent
 
 
 class MCTSController:
     """
-    True Multi-Determinization Information-Set Monte Carlo Tree Search (ISMCTS) Controller.
-    - Runs root-parallel belief determinizations across opponent's hidden cards (hand/deck/prizes).
-    - Uses tactical damage-aware rollout policy (`TurnBasedGreedyAI`).
-    - Composite heuristic evaluates prize velocity, OHKO readiness, walls, hand advantage, and board economy.
+    True Single-Observer Information-Set Monte Carlo Tree Search (SO-ISMCTS) Controller.
+    Fixes all 6 classic TCG MCTS pitfalls:
+    1. Honest Hidden-Info Determinization: shuffles BOTH opponent hidden zones (hand+deck+prizes)
+       AND active player's unknown deck+prizes (preserving only known stacked top-deck cards).
+    2. Unified Single-Observer Information-Set Tree keyed by index-independent semantic actions
+       with availability-aware ISMCTS-UCB (eliminating strategy fusion and visit fragmentation).
+    3. Strictly Symmetric Zero-Sum Evaluation: eval(s, P1) + eval(s, P2) == 0.0000 always.
+    4. Full Turn-Boundary Rollout Horizon (evaluates after complete turns, never mid-turn).
+    5. Tactical PUCT Move Priors (prevents wasting iterations on Pass/0-dmg attacks while preserving exploration).
+    6. Rich Search Telemetry (`last_search_stats`) for AI Coach, Replay Inspector & optimality auditing.
     """
     def __init__(
         self,
         iteration_limit: int = 200,
         simulation_depth: int = 12,
-        exploration_constant: float = 1.414,
+        exploration_constant: float = 0.85,
         determinizations: int = 4,
         verbose: bool = False
     ):
@@ -3543,26 +3845,284 @@ class MCTSController:
         self.determinizations = max(1, determinizations)
         self.verbose = verbose
         self._rollout_ai = TurnBasedGreedyAI()
+        self.last_search_stats: Dict = {}
 
     def _determinize_state(self, game_state: GameState, perspective_player: Player) -> GameState:
-        """Creates a belief-state determinization where opponent's hidden cards and deck are shuffled from unseen pool."""
+        """
+        Honest imperfect-information determinization:
+        - Opponent's unseen pool (hand + deck + prize_cards) is fully pooled & shuffled.
+        - Active player's own unknown pool (deck[known_top:] + prize_cards) is ALSO pooled & shuffled
+          so the AI has ZERO X-ray vision of its own topdeck or prizes (while preserving cards
+          explicitly stacked via Academy at Night or Ciphermaniac's Codebreaking).
+        """
         cloned = game_state.clone()
         p_idx = cloned.players.index(perspective_player)
+        my_p = cloned.players[p_idx]
         opp = cloned.players[1 - p_idx]
 
-        unseen_pool = opp.hand + opp.deck + opp.prize_cards
-        random.shuffle(unseen_pool)
+        # 1. Shuffle opponent's completely unseen pool (hand + deck + prizes)
+        opp_pool = opp.hand + opp.deck + opp.prize_cards
+        random.shuffle(opp_pool)
+        opp_hand_len = len(opp.hand)
+        opp_prizes_len = len(opp.prize_cards)
+        opp.hand = opp_pool[:opp_hand_len]
+        opp.prize_cards = opp_pool[opp_hand_len:opp_hand_len + opp_prizes_len]
+        opp.deck = opp_pool[opp_hand_len + opp_prizes_len:]
 
-        hand_len = len(opp.hand)
-        prizes_len = len(opp.prize_cards)
-
-        opp.hand = unseen_pool[:hand_len]
-        opp.prize_cards = unseen_pool[hand_len:hand_len + prizes_len]
-        opp.deck = unseen_pool[hand_len + prizes_len:]
+        # 2. Shuffle active player's OWN unknown cards (deck below known_top + prize_cards)
+        known_top = max(0, min(getattr(my_p, 'known_top_deck_count', 0), len(my_p.deck)))
+        known_cards = my_p.deck[:known_top]
+        my_unknown_pool = my_p.deck[known_top:] + my_p.prize_cards
+        random.shuffle(my_unknown_pool)
+        my_prizes_len = len(my_p.prize_cards)
+        my_p.prize_cards = my_unknown_pool[:my_prizes_len]
+        my_p.deck = known_cards + my_unknown_pool[my_prizes_len:]
 
         return cloned
 
+    @staticmethod
+    def _action_key(game_state: GameState, move: tuple) -> tuple:
+        """Maps a legal move tuple to an index-independent semantic key safe across determinizations."""
+        player = game_state.get_active_player()
+        opp = game_state.get_opponent_player()
+        atype = move[0]
+
+        if atype == 'play_pokemon':
+            return ('play_pokemon', player.hand[move[1]].name)
+        if atype == 'evolve':
+            tgt = player.active_pokemon if move[2] == 0 else player.bench[move[2] - 1]
+            return ('evolve', player.hand[move[1]].name, move[2], tgt.name if tgt else '')
+        if atype == 'play_item':
+            cname = player.hand[move[1]].name
+            if cname in ("Counter Catcher",) and len(move) >= 3 and move[2] < len(opp.bench):
+                return ('play_item', cname, opp.bench[move[2]].name, move[2])
+            if cname == "Switch" and len(move) >= 3 and move[2] < len(player.bench):
+                return ('play_item', cname, player.bench[move[2]].name, move[2])
+            if cname == "Prime Catcher" and len(move) >= 4 and move[2] < len(opp.bench) and move[3] < len(player.bench):
+                return ('play_item', cname, opp.bench[move[2]].name, move[2], player.bench[move[3]].name, move[3])
+            return ('play_item', cname)
+        if atype == 'attach_tool':
+            tgt = player.active_pokemon if move[2] == 0 else player.bench[move[2] - 1]
+            return ('attach_tool', player.hand[move[1]].name, move[2], tgt.name if tgt else '')
+        if atype == 'play_stadium':
+            return ('play_stadium', player.hand[move[1]].name)
+        if atype == 'use_stadium_ability':
+            return ('use_stadium_ability', game_state.active_stadium.name if game_state.active_stadium else '')
+        if atype == 'use_pokemon_ability':
+            src = player.active_pokemon if move[1] == 0 else player.bench[move[1] - 1]
+            if len(move) >= 4:
+                return ('use_pokemon_ability', move[1], src.name if src else '', move[2], move[3])
+            return ('use_pokemon_ability', move[1], src.name if src else '', move[2])
+        if atype == 'play_supporter':
+            cname = player.hand[move[1]].name
+            if cname == "Boss's Orders" and len(move) >= 3 and move[2] < len(opp.bench):
+                return ('play_supporter', cname, opp.bench[move[2]].name, move[2])
+            return ('play_supporter', cname)
+        if atype == 'attach_energy':
+            tgt = player.active_pokemon if move[2] == 0 else player.bench[move[2] - 1]
+            return ('attach_energy', player.hand[move[1]].name, move[2], tgt.name if tgt else '')
+        if atype == 'retreat':
+            b = player.bench[move[1]] if move[1] < len(player.bench) else None
+            return ('retreat', move[1], b.name if b else '')
+        if atype == 'attack':
+            atk = player.active_pokemon.attacks[move[1]] if (player.active_pokemon and move[1] < len(player.active_pokemon.attacks)) else {}
+            return ('attack', move[1], atk.get('name', ''))
+        return move
+
+    def _move_prior(self, game_state: GameState, move: tuple) -> float:
+        """Fast domain-informed tactical prior P(a|s) in [0.02, 1.0] for PUCT ordering."""
+        player = game_state.get_active_player()
+        opp = game_state.get_opponent_player()
+        atype = move[0]
+
+        if atype == 'pass':
+            return 0.04
+
+        if atype == 'attack':
+            if not player.active_pokemon or not opp.active_pokemon:
+                return 0.20
+            atk = player.active_pokemon.attacks[move[1]]
+            dmg = game_state.estimate_attack_damage(player.active_pokemon, opp.active_pokemon, atk, player, opp)
+            rem = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+            if dmg >= rem and dmg > 0:
+                prizes = opp.active_pokemon.prize_yield + atk.get('extra_prizes', 0)
+                return 1.00 if (prizes >= len(player.prize_cards) or len(opp.bench) == 0) else 0.92
+            if dmg > 0 or atk.get('item_lock', False):
+                return 0.68
+            if atk.get('bench_damage', 0) > 0:
+                return 0.35  # Active damage walled, only bench spread lands
+            return 0.06  # Completely walled 0-damage attack
+
+        if atype == 'evolve':
+            return 0.82
+
+        if atype == 'play_pokemon':
+            cname = player.hand[move[1]].name
+            # Avoid needlessly benching 2-prize liabilities late-game when opponent is close to winning
+            if cname in ("Fezandipiti ex", "Squawkabilly ex") and len(opp.prize_cards) <= 2 and not player.pokemon_ko_last_turn:
+                return 0.25
+            return 0.72
+
+        if atype == 'use_pokemon_ability':
+            ab = move[2]
+            if ab == "Cursed Blast":
+                src = player.active_pokemon if move[1] == 0 else player.bench[move[1] - 1]
+                blast_dmg = 130 if (src and src.name == "Dusknoir") else 50
+                ot = move[3] if len(move) >= 4 else 0
+                tgt = opp.active_pokemon if ot == 0 else (opp.bench[ot - 1] if (ot - 1) < len(opp.bench) else None)
+                if not tgt:
+                    return 0.05
+                t_hp = max(10, tgt.get_effective_max_hp() - tgt.damage_counters)
+                if len(opp.prize_cards) <= 1 and not (blast_dmg >= t_hp and tgt.prize_yield >= len(player.prize_cards)):
+                    return 0.02  # Instant self-loss!
+                if blast_dmg >= t_hp:
+                    return 0.90
+                if ot == 0 and player.active_pokemon:
+                    best_a = max(
+                        (game_state.estimate_attack_damage(player.active_pokemon, opp.active_pokemon, a, player, opp)
+                         for a in player.active_pokemon.attacks if player.active_pokemon.can_afford(a['cost'], game_state, player, a['name'])),
+                        default=0
+                    )
+                    if best_a > 0 and best_a < t_hp and (best_a + blast_dmg) >= t_hp:
+                        return 0.88
+                return 0.25
+            return 0.78
+
+        if atype in ('retreat',):
+            cand = player.bench[move[1]] if move[1] < len(player.bench) else None
+            if cand and opp.active_pokemon and cand.attacks:
+                was_m = cand.moved_to_active_this_turn
+                cand.moved_to_active_this_turn = True
+                cand_d = max(
+                    (game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp)
+                     for a in cand.attacks if cand.can_afford(a['cost'], game_state, player, a['name'])),
+                    default=0
+                )
+                cand.moved_to_active_this_turn = was_m
+                rem = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+                if cand_d >= rem and cand_d > 0:
+                    return 0.96
+                if cand_d > 0:
+                    return 0.62
+            return 0.22
+
+        if atype == 'play_item':
+            cname = player.hand[move[1]].name
+            if cname == "Switch" and len(move) >= 3 and move[2] < len(player.bench) and opp.active_pokemon:
+                cand = player.bench[move[2]]
+                was_m = cand.moved_to_active_this_turn
+                cand.moved_to_active_this_turn = True
+                cand_d = max(
+                    (game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp)
+                     for a in cand.attacks if cand.can_afford(a['cost'], game_state, player, a['name'])),
+                    default=0
+                )
+                cand.moved_to_active_this_turn = was_m
+                rem = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+                if cand_d >= rem and cand_d > 0:
+                    return 0.96
+                return 0.55 if cand_d > 0 else 0.20
+            if cname in ("Prime Catcher", "Counter Catcher") and len(move) >= 3 and move[2] < len(opp.bench):
+                tgt = opp.bench[move[2]]
+                t_hp = max(10, tgt.get_effective_max_hp() - tgt.damage_counters)
+                atk_c = player.bench[move[3]] if (len(move) >= 4 and move[3] < len(player.bench)) else player.active_pokemon
+                if atk_c and atk_c.attacks:
+                    d = max(
+                        (game_state.estimate_attack_damage(atk_c, tgt, a, player, opp)
+                         for a in atk_c.attacks if atk_c.can_afford(a['cost'], game_state, player, a['name'])),
+                        default=0
+                    )
+                    if d >= t_hp and d > 0:
+                        return 0.95
+                    if d > 0:
+                        return 0.62
+                return 0.30
+            if cname in ("Buddy-Buddy Poffin", "Poké Pad", "Ultra Ball", "Rare Candy", "Precious Trolley", "Mega Signal", "Nest Ball", "Master Ball", "Secret Box"):
+                return 0.80
+            return 0.64
+
+        if atype == 'play_supporter':
+            cname = player.hand[move[1]].name
+            if cname == "Boss's Orders" and len(move) >= 3 and move[2] < len(opp.bench) and player.active_pokemon:
+                tgt = opp.bench[move[2]]
+                t_hp = max(10, tgt.get_effective_max_hp() - tgt.damage_counters)
+                d = max(
+                    (game_state.estimate_attack_damage(player.active_pokemon, tgt, a, player, opp)
+                     for a in player.active_pokemon.attacks if player.active_pokemon.can_afford(a['cost'], game_state, player, a['name'])),
+                    default=0
+                )
+                if d >= t_hp and d > 0:
+                    return 0.96
+                if d > 0:
+                    return 0.65
+                return 0.25
+            if cname in ("Judge", "Iono", "Professor's Research", "Carmine") and any(p and p.name == "Alakazam" for p in ([player.active_pokemon] + player.bench)) and len(player.hand) >= 6:
+                return 0.12
+            return 0.60
+
+        if atype == 'attach_energy':
+            tgt = player.active_pokemon if move[2] == 0 else player.bench[move[2] - 1]
+            if tgt and any(not tgt.can_afford(a['cost'], game_state, player, a['name']) for a in tgt.attacks):
+                return 0.76 if move[2] == 0 else 0.66
+            return 0.42
+
+        if atype in ('attach_tool', 'play_stadium', 'use_stadium_ability'):
+            return 0.62
+
+        return 0.45
+
+    @staticmethod
+    def _single_player_score(game_state: GameState, me: Player, opp: Player) -> float:
+        """Pure per-player positional score so `eval(P1) = S(P1) - S(P2)` is strictly zero-sum!"""
+        # 1. Prizes taken (dominant signal)
+        prizes_taken = (6 - len(me.prize_cards)) / 6.0
+
+        # 2. Board development & remaining HP health
+        my_board = [p for p in ([me.active_pokemon] + me.bench) if p]
+        board_val = 0.0
+        for p in my_board:
+            stage_w = 1.0 if p.stage == "Basic" else (1.5 if p.stage == "Stage 1" else 2.1)
+            hp_ratio = max(0.0, (p.get_effective_max_hp() - p.damage_counters) / max(1, p.get_effective_max_hp()))
+            board_val += stage_w * (0.45 + 0.55 * hp_ratio)
+        board_norm = min(1.5, board_val / 6.0)
+
+        # 3. Energy tempo across board
+        my_energy = sum(p.get_total_energy_units(game_state, me) for p in my_board)
+        energy_norm = min(1.5, my_energy / 6.0)
+
+        # 4. Hand economy (extra value when Alakazam Powerful Hand is in play)
+        has_alakazam = any(p.name == "Alakazam" for p in my_board)
+        hand_norm = min(1.5, len(me.hand) / (6.0 if has_alakazam else 8.0))
+
+        # 5. Active Attack KO Threat (symmetric: computed for BOTH players!)
+        threat_norm = 0.0
+        if me.active_pokemon and opp.active_pokemon and me.active_pokemon.attacks:
+            opp_rem_hp = max(10, opp.active_pokemon.get_effective_max_hp() - opp.active_pokemon.damage_counters)
+            best_dmg = max(
+                (game_state.estimate_attack_damage(me.active_pokemon, opp.active_pokemon, atk, me, opp)
+                 for atk in me.active_pokemon.attacks
+                 if me.active_pokemon.can_afford(atk['cost'], game_state, me, atk['name'])),
+                default=0
+            )
+            ko_mult = 1.0 + 0.25 * (opp.active_pokemon.prize_yield - 1) if best_dmg >= opp_rem_hp and best_dmg > 0 else 1.0
+            threat_norm = min(1.4, (best_dmg / opp_rem_hp) * ko_mult)
+
+        # 6. Special condition & imminent deck-out penalty on own side (symmetric!)
+        cond_pen = -0.15 if (me.active_pokemon and me.active_pokemon.special_conditions) else 0.0
+        deck_pen = -0.35 if len(me.deck) <= 2 else (-0.12 if len(me.deck) <= 5 else 0.0)
+
+        return (
+            prizes_taken * 1.40
+            + board_norm * 0.28
+            + threat_norm * 0.30
+            + energy_norm * 0.16
+            + hand_norm * 0.14
+            + cond_pen
+            + deck_pen
+        )
+
     def _evaluate_state(self, game_state: GameState, perspective_player: Player) -> float:
+        """Strictly symmetric zero-sum evaluation: eval(s, P1) + eval(s, P2) == 0.0000 always."""
         if game_state.game_over:
             if game_state.winner == perspective_player:
                 return 1.0
@@ -3574,164 +4134,207 @@ class MCTSController:
         my_player = game_state.players[p_idx]
         opp_player = game_state.players[1 - p_idx]
 
-        # 1. Prize Difference (dominant signal)
-        prize_diff = (len(opp_player.prize_cards) - len(my_player.prize_cards)) / 6.0
+        s_me = self._single_player_score(game_state, my_player, opp_player)
+        s_opp = self._single_player_score(game_state, opp_player, my_player)
+        return math.tanh((s_me - s_opp) * 1.15)
 
-        # 2. Board Presence & Evolution Development
-        my_board = [p for p in ([my_player.active_pokemon] + my_player.bench) if p]
-        opp_board = [p for p in ([opp_player.active_pokemon] + opp_player.bench) if p]
-
-        def board_power(board):
-            val = 0.0
-            for p in board:
-                stage_bonus = 1.0 if p.stage == "Basic" else (1.5 if p.stage == "Stage 1" else 2.0)
-                hp_ratio = max(0.0, (p.get_effective_max_hp() - p.damage_counters) / max(1, p.get_effective_max_hp()))
-                val += stage_bonus * (0.5 + 0.5 * hp_ratio)
-            return val
-
-        board_diff = max(-1.0, min(1.0, (board_power(my_board) - board_power(opp_board)) / 6.0))
-
-        # 3. Active Damage Inflicted & Threat Potential
-        active_damage_score = 0.0
-        if opp_player.active_pokemon and opp_player.active_pokemon.get_effective_max_hp() > 0:
-            active_damage_score = opp_player.active_pokemon.damage_counters / opp_player.active_pokemon.get_effective_max_hp()
-
-        # 4. Special Conditions
-        cond_score = 0.0
-        if opp_player.active_pokemon and opp_player.active_pokemon.special_conditions:
-            cond_score += 0.15
-        if my_player.active_pokemon and my_player.active_pokemon.special_conditions:
-            cond_score -= 0.15
-
-        # 5. Attached Energy & Hand Economy
-        my_energy = sum(p.get_total_energy_units(game_state, my_player) for p in my_board)
-        opp_energy = sum(p.get_total_energy_units(game_state, opp_player) for p in opp_board)
-        energy_diff = max(-1.0, min(1.0, (my_energy - opp_energy) / 6.0))
-
-        hand_diff = max(-1.0, min(1.0, (len(my_player.hand) - len(opp_player.hand)) / 8.0))
-
-        # 6. Real Attack Readiness & Wall Check
-        attack_threat = 0.0
-        if my_player.active_pokemon and opp_player.active_pokemon and my_player.active_pokemon.attacks:
-            opp_rem_hp = max(10, opp_player.active_pokemon.get_effective_max_hp() - opp_player.active_pokemon.damage_counters)
-            best_my_dmg = max(
-                (game_state.estimate_attack_damage(my_player.active_pokemon, opp_player.active_pokemon, atk, my_player, opp_player)
-                 for atk in my_player.active_pokemon.attacks if my_player.active_pokemon.can_afford(atk['cost'], game_state, my_player, atk['name'])),
-                default=0
-            )
-            attack_threat = min(1.0, best_my_dmg / opp_rem_hp)
-
-        raw_score = (
-            (prize_diff * 1.15) +
-            (board_diff * 0.25) +
-            (active_damage_score * 0.20) +
-            (energy_diff * 0.15) +
-            (hand_diff * 0.12) +
-            (cond_score * 0.08) +
-            (attack_threat * 0.25)
-        )
-
-        return max(-1.0, min(1.0, raw_score / 1.8))
-
-    def _run_simulation_with_greedy_policy(self, game_state: GameState, perspective_player: Player) -> float:
+    def _run_simulation_with_greedy_policy(
+        self,
+        game_state: GameState,
+        perspective_player: Player,
+        root_turn: Optional[int] = None,
+        tree_depth: int = 0
+    ) -> float:
+        """
+        Full turn-boundary rollout: plays out `rollout_turns` COMPLETE half-turns (never stopping mid-turn
+        before the opponent responds!) and discounts strictly from `root_turn` (not leaf turn!) so
+        winning this turn cleanly dominates passing or delaying!
+        """
         sim_game = game_state.clone()
-        start_turn = sim_game.turn_number
-        immediate_eval = self._evaluate_state(sim_game, perspective_player)
+        base_turn = root_turn if root_turn is not None else sim_game.turn_number
+        rollout_turns = max(2, min(6, self.simulation_depth // 2))
+        target_turn = sim_game.turn_number + rollout_turns
 
-        for _ in range(self.simulation_depth):
-            if sim_game.game_over:
-                break
-
+        actions_total = 0
+        max_total_actions = rollout_turns * 24
+        while not sim_game.game_over and sim_game.turn_number < target_turn and actions_total < max_total_actions:
             legal_moves = sim_game.get_legal_moves()
             if not legal_moves:
                 break
-
             best_move = self._rollout_ai.choose_action(sim_game, legal_moves)
             turn_ended = sim_game.handle_action(best_move, verbose=False)
+            actions_total += 1
             if turn_ended and not sim_game.game_over:
                 sim_game.switch_turns(verbose=False)
 
-        turns_elapsed = max(0, sim_game.turn_number - start_turn)
+        turns_elapsed = max(0, sim_game.turn_number - base_turn)
         rollout_eval = self._evaluate_state(sim_game, perspective_player)
-        # Temporal discount: winning or taking prizes sooner strictly dominates delaying!
-        discount = 0.92 ** turns_elapsed
-        discounted_rollout = rollout_eval * discount
-        return max(-1.0, min(1.0, 0.35 * immediate_eval + 0.65 * discounted_rollout))
+        # Zero-sum preserving turn discount + tiny action-efficiency tiebreaker (prefers crisp lethal over pointless extra actions)
+        turn_discount = 0.88 ** turns_elapsed
+        step_discount = 0.985 ** (tree_depth + actions_total)
+        return max(-1.0, min(1.0, rollout_eval * turn_discount * step_discount))
 
     def analyze_moves(self, game_state: GameState, legal_moves: Optional[list] = None) -> List[Dict]:
         """
-        Runs multi-determinization ISMCTS and returns ranked statistics for every legal move:
-        [{"action": move, "visits": n, "score": q_val, "win_prob": pct}, ...]
+        Runs unified Single-Observer ISMCTS (SO-ISMCTS) across `iteration_limit` determinized
+        iterations and returns ranked move statistics plus tree telemetry in `self.last_search_stats`.
         """
         legal_moves = legal_moves if legal_moves is not None else game_state.get_legal_moves()
         if not legal_moves:
+            self.last_search_stats = {}
             return []
 
         root_player = game_state.get_active_player()
-        num_dets = min(self.determinizations, max(1, self.iteration_limit // 8))
-        iters_per_det = max(1, self.iteration_limit // num_dets)
+        root_player_idx = game_state.active_player_index
+        root_turn = game_state.turn_number
+        root = MCTSNode(game_state=None, parent=None, acting_player_idx=root_player_idx)
 
-        move_visits: Dict[tuple, int] = {m: 0 for m in legal_moves}
-        move_score_sum: Dict[tuple, float] = {m: 0.0 for m in legal_moves}
-
-        for _ in range(num_dets):
-            det_state = self._determinize_state(game_state, root_player)
-            root = MCTSNode(game_state=det_state)
-
-            for _ in range(iters_per_det):
-                node = root
-                while not node.untried_moves and node.children:
-                    node = node.select_child(self.exploration_constant)
-
-                if node.untried_moves:
-                    node = node.expand()
-
-                score = self._run_simulation_with_greedy_policy(node.game_state, root_player)
-                node.backpropagate(score, root_player)
-
-            for child in root.children:
-                if child.visits > 0 and child.move in move_visits:
-                    child_player = child.game_state.get_active_player()
-                    signed_sum = child.total_score if child_player == root_player else -child.total_score
-                    move_visits[child.move] += child.visits
-                    move_score_sum[child.move] += signed_sum
-
-        results = []
+        # Precompute root semantic key -> exact legal_move mapping
+        root_key_to_move: Dict[tuple, tuple] = {}
+        root_priors: Dict[tuple, float] = {}
         for m in legal_moves:
-            v = move_visits[m]
-            if v > 0:
-                avg_q = move_score_sum[m] / v
+            k = self._action_key(game_state, m)
+            if k not in root_key_to_move:
+                root_key_to_move[k] = m
+                root_priors[k] = self._move_prior(game_state, m)
+
+        max_depth_reached = 0
+        total_nodes = 1
+
+        for _ in range(self.iteration_limit):
+            # 1. Sample a fresh consistent imperfect-information world (BOTH players' hidden zones randomized!)
+            state = self._determinize_state(game_state, root_player)
+            node = root
+            depth = 0
+
+            # 2. Selection & Expansion down the unified Information-Set tree
+            while not state.game_over:
+                avail_moves = state.get_legal_moves()
+                if not avail_moves:
+                    break
+
+                key_to_move = {}
+                avail_keys = []
+                for m in avail_moves:
+                    k = self._action_key(state, m)
+                    if k not in key_to_move:
+                        key_to_move[k] = m
+                        avail_keys.append(k)
+
+                untried_keys = [k for k in avail_keys if k not in node.children_by_key]
+
+                if untried_keys:
+                    # Expand highest-prior untried available action (never wastes early expansions on Pass!)
+                    best_k = max(
+                        untried_keys,
+                        key=lambda k: root_priors[k] if (node is root and k in root_priors) else self._move_prior(state, key_to_move[k])
+                    )
+                    chosen_m = key_to_move[best_k]
+                    prior_val = root_priors[best_k] if (node is root and best_k in root_priors) else self._move_prior(state, chosen_m)
+
+                    turn_ended = state.handle_action(chosen_m, verbose=False)
+                    if turn_ended and not state.game_over:
+                        state.switch_turns(verbose=False)
+
+                    child = MCTSNode(
+                        game_state=None,
+                        parent=node,
+                        move=chosen_m if node is root else None,
+                        action_key=best_k,
+                        acting_player_idx=state.active_player_index,
+                        prior=prior_val
+                    )
+                    child.availability_count = 1
+                    node.children.append(child)
+                    node.children_by_key[best_k] = child
+                    total_nodes += 1
+                    node = child
+                    depth += 1
+                    break
+
+                # All available moves expanded -> availability-aware ISMCTS-UCB selection
+                selected = node.select_child_ismcts(
+                    avail_keys,
+                    exploration_constant=min(self.exploration_constant, 0.70),
+                    prior_weight=0.55
+                )
+                if selected is None:
+                    break
+
+                chosen_m = key_to_move[selected.action_key]
+                turn_ended = state.handle_action(chosen_m, verbose=False)
+                if turn_ended and not state.game_over:
+                    state.switch_turns(verbose=False)
+                node = selected
+                depth += 1
+
+            if depth > max_depth_reached:
+                max_depth_reached = depth
+
+            # 3. Turn-boundary rollout from leaf (discounted cleanly from root_turn!)
+            score = self._run_simulation_with_greedy_policy(state, root_player, root_turn=root_turn, tree_depth=depth)
+
+            # 4. Zero-sum backpropagation
+            node.backpropagate(score, root_player_idx)
+
+        # Aggregate root statistics
+        total_root_visits = max(1, sum(c.visits for c in root.children))
+        results = []
+        for k, m in root_key_to_move.items():
+            child = root.children_by_key.get(k)
+            if child and child.visits > 0:
+                v = child.visits
+                avg_q = child.effective_q()
             else:
-                # Fallback 1-ply eval if unvisited under tiny iteration budget
-                sim = game_state.clone()
+                v = 0
+                sim = self._determinize_state(game_state, root_player)
                 te = sim.handle_action(m, verbose=False)
                 if te and not sim.game_over:
                     sim.switch_turns(verbose=False)
-                avg_q = self._evaluate_state(sim, root_player)
+                avg_q = self._run_simulation_with_greedy_policy(sim, root_player, root_turn=root_turn, tree_depth=1)
             win_prob = max(0.0, min(1.0, (avg_q + 1.0) / 2.0))
             results.append({
                 "action": m,
+                "action_key": k,
                 "visits": v,
+                "visit_share": round((v / total_root_visits) * 100.0, 1),
+                "prior": round(root_priors.get(k, 0.5), 3),
                 "score": avg_q,
                 "win_prob": win_prob
             })
 
-        results.sort(key=lambda r: (r["score"], r["visits"]), reverse=True)
+        # Rank by Q-value for coach/display (preferring visited lines over unvisited noise)
+        results.sort(key=lambda r: (1 if r["visits"] > 0 else 0, r["score"], r["visits"]), reverse=True)
+
+        self.last_search_stats = {
+            "total_iterations": self.iteration_limit,
+            "tree_nodes": total_nodes,
+            "max_tree_depth": max_depth_reached,
+            "legal_moves_count": len(legal_moves),
+            "top_candidates": results[:5]
+        }
         return results
 
     def choose_action(self, game_state: GameState, legal_moves: list) -> tuple:
         if len(legal_moves) == 1:
+            self.last_search_stats = {"total_iterations": 0, "tree_nodes": 1, "max_tree_depth": 0, "legal_moves_count": 1, "top_candidates": []}
             return legal_moves[0]
 
         ranked = self.analyze_moves(game_state, legal_moves)
         if not ranked:
             return random.choice(legal_moves)
 
-        # Pick highest visit-weighted move (with score tiebreak)
-        best = max(ranked, key=lambda r: (r["visits"], r["score"]))
+        # Robust child selection: prioritize top Q among heavily-visited children (robust to multi-action dilution)
+        max_visits = max(r["visits"] for r in ranked)
+        if max_visits > 0:
+            near_best = [r for r in ranked if r["visits"] >= max(1, int(max_visits * 0.65))]
+            best = max(near_best, key=lambda r: (r["score"], r["visits"]))
+        else:
+            best = ranked[0]
+
         if self.verbose:
             total_v = sum(r["visits"] for r in ranked)
-            print(f"    L [ISMCTS Stats] Visits: {best['visits']}/{total_v} | Win/Advantage Estimate: {best['score']:+.3f}")
+            print(f"    L [SO-ISMCTS] Visits: {best['visits']}/{total_v} | Depth: {self.last_search_stats.get('max_tree_depth', 0)} | Q: {best['score']:+.3f}")
         return best["action"]
 
 

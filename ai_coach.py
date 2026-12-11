@@ -65,6 +65,12 @@ class AICoach:
             if ability_name == "Psychic Embrace" and len(action) > 3:
                 tgt = player.active_pokemon if action[3] == 0 else player.bench[action[3] - 1]
                 return f"Activate {src.name}'s Psychic Embrace -> attach Psychic Energy to {tgt.name} (+20 dmg)."
+            if ability_name == "Cursed Blast" and len(action) > 3:
+                ot = action[3]
+                tgt_o = opp.active_pokemon if ot == 0 else (opp.bench[ot - 1] if (ot - 1) < len(opp.bench) else None)
+                blast_d = 130 if src.name == "Dusknoir" else 50
+                tgt_str = f" -> {blast_d} dmg on {tgt_o.name}" if tgt_o else ""
+                return f"Activate {src.name}'s Cursed Blast{tgt_str} (Self-KO: opp takes 1 Prize)."
             return f"Activate {src.name}'s Ability '{ability_name}' (Free resource / tempo advantage)."
         elif action_type == 'play_item':
             card = player.hand[action[1]]
@@ -86,6 +92,12 @@ class AICoach:
                 "Pokégear 3.0": "Looks at top 7 cards to find a Supporter."
             }
             hint = item_hints.get(card.name, "Generates item tempo advantage.")
+            if card.name == "Switch" and len(action) >= 3 and action[2] < len(player.bench):
+                return f"Play Item: Switch -> promote {player.bench[action[2]].name} (Bench #{action[2] + 1})"
+            if card.name == "Counter Catcher" and len(action) >= 3 and action[2] < len(opp.bench):
+                return f"Play Item: Counter Catcher -> gust {opp.bench[action[2]].name} (Opp Bench #{action[2] + 1})"
+            if card.name == "Prime Catcher" and len(action) >= 4 and action[2] < len(opp.bench) and action[3] < len(player.bench):
+                return f"Play Item [ACE SPEC]: Prime Catcher -> gust {opp.bench[action[2]].name} & promote {player.bench[action[3]].name}"
             return f"Play Item{ace_str}: {card.name} ({hint})"
         elif action_type == 'attach_tool':
             card = player.hand[action[1]]
@@ -119,6 +131,8 @@ class AICoach:
                 "Kieran": "Boosts attacks by +30 vs Pokémon ex or switches Active."
             }
             hint = supp_hints.get(card.name, "Supporter utility.")
+            if card.name == "Boss's Orders" and len(action) >= 3 and action[2] < len(opp.bench):
+                return f"Play Supporter: Boss's Orders -> gust {opp.bench[action[2]].name} (Opp Bench #{action[2] + 1})"
             return f"Play Supporter: {card.name} ({hint})"
         elif action_type == 'attack':
             atk = player.active_pokemon.attacks[action[1]]
@@ -228,11 +242,15 @@ class AICoach:
         delta = max(0.0, best_score - chosen_score)
 
         # Passing the turn when a positive-damage or KO attack is immediately available is always a tactical error
-        best_action = top_recs[0]["action"]
-        if chosen_move == ('pass',) and best_action[0] == 'attack':
-            if "KNOCK OUT" in top_recs[0]["description"]:
+        if chosen_move == ('pass',):
+            has_ko_attack = any(
+                item["action"][0] == 'attack' and "KNOCK OUT" in item["description"]
+                for item in evaluation["all_move_evals"]
+            )
+            has_any_attack = any(item["action"][0] == 'attack' for item in evaluation["all_move_evals"])
+            if has_ko_attack:
                 delta = max(delta, blunder_threshold + 0.05)
-            else:
+            elif has_any_attack:
                 delta = max(delta, 0.10)
 
         if delta <= 0.03:

@@ -611,9 +611,10 @@
             </h2>
             <p class="text-xs text-slate-400 mt-0.5">Play live coached matches against Casual / Competitor / Championship Master AI, or analyze any live Pokémon TCG Live board state.</p>
           </div>
-          <div class="flex bg-slate-900 rounded-xl p-1 border border-slate-800 text-xs font-bold">
+          <div class="flex flex-wrap bg-slate-900 rounded-xl p-1 border border-slate-800 text-xs font-bold gap-0.5">
             <button id="coach-sub-arena" onclick="switchCoachMode('arena')" class="px-3 py-1.5 rounded-lg bg-cyan-600 text-white transition">🎮 Play vs AI Arena</button>
             <button id="coach-sub-live" onclick="switchCoachMode('live')" class="px-3 py-1.5 rounded-lg text-slate-400 transition">📋 Live PTCGL Board Advisor</button>
+            <button id="coach-sub-audit" onclick="switchCoachMode('audit')" class="px-3 py-1.5 rounded-lg text-slate-400 transition">🔬 Replay &amp; ISMCTS Audit</button>
           </div>
         </div>
 
@@ -806,6 +807,144 @@
             </div>
             <div id="live-recs-list" class="space-y-2"></div>
           </div>
+        </div>
+
+        <!-- SUB-MODE C: REPLAY INSPECTOR & 5-LAYER SO-ISMCTS OPTIMALITY AUDIT -->
+        <div id="coach-mode-audit" class="hidden space-y-6 text-xs">
+
+          <!-- 1. Automated Optimality & Anti-Cheat Audit -->
+          <div class="glass-card rounded-xl p-5 space-y-4 border-t-2 border-emerald-500/70">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="font-bold text-emerald-300 text-sm">🧪 Automated SO-ISMCTS Optimality Verification Suite</h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">Verifies zero hidden-info deck leaks, exact zero-sum symmetry (eval(P1)+eval(P2)=0), and 10 ground-truth Championship TCG puzzles.</p>
+              </div>
+              <button id="btn-run-audit" onclick="runAIAuditSuite()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 font-bold text-white shadow transition">
+                🧪 Run Optimality Audit
+              </button>
+            </div>
+
+            <div id="audit-summary-cards" class="hidden grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                <span class="text-[10px] uppercase font-bold text-slate-400 block">Layer 1: Hidden-Info Anti-Cheat</span>
+                <span id="audit-l1-status" class="text-sm font-bold">--</span>
+                <p id="audit-l1-detail" class="text-[10px] text-slate-400 mt-0.5"></p>
+              </div>
+              <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                <span class="text-[10px] uppercase font-bold text-slate-400 block">Layer 2: Zero-Sum Symmetry</span>
+                <span id="audit-l2-status" class="text-sm font-bold">--</span>
+                <p id="audit-l2-detail" class="text-[10px] text-slate-400 mt-0.5"></p>
+              </div>
+              <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                <span class="text-[10px] uppercase font-bold text-slate-400 block">Layer 3: Tactical Puzzles</span>
+                <span id="audit-l3-status" class="text-sm font-bold">--</span>
+                <p id="audit-l3-detail" class="text-[10px] text-slate-400 mt-0.5"></p>
+              </div>
+            </div>
+
+            <div id="audit-puzzles-table" class="hidden overflow-x-auto max-h-64">
+              <table class="w-full text-[11px] text-left">
+                <thead class="text-[10px] uppercase font-bold text-slate-400 border-b border-slate-800 bg-slate-900/80 sticky top-0">
+                  <tr>
+                    <th class="p-2">ID</th>
+                    <th class="p-2">Status</th>
+                    <th class="p-2">Championship Puzzle</th>
+                    <th class="p-2">SO-ISMCTS Chosen Line</th>
+                    <th class="p-2">Visits / Depth</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-puzzles-body" class="divide-y divide-slate-800/50"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 2. Interactive Match Replay & SO-ISMCTS Tree Telemetry Inspector -->
+          <div class="glass-card rounded-xl p-5 space-y-4 border-t-2 border-indigo-500/70">
+            <div>
+              <h3 class="font-bold text-indigo-300 text-sm">🎬 Match Replay &amp; SO-ISMCTS Search Tree Inspector</h3>
+              <p class="text-[11px] text-slate-400 mt-0.5">Simulate a full AI-vs-AI match and step through every action to inspect the exact candidate moves, visit shares, Q-scores, and tree depth.</p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 items-end">
+              <div>
+                <label class="text-slate-400 block mb-1">P1 Deck</label>
+                <select id="replay-p1-deck" class="glass-input w-full p-2 rounded-lg"></select>
+              </div>
+              <div>
+                <label class="text-slate-400 block mb-1">P1 AI Tier</label>
+                <select id="replay-p1-tier" class="glass-input w-full p-2 rounded-lg">
+                  <option value="Competitor" selected>SO-ISMCTS (Competitor)</option>
+                  <option value="Championship Master">Deep SO-ISMCTS (Master)</option>
+                  <option value="Casual">Casual (Greedy)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-slate-400 block mb-1">P2 Deck</label>
+                <select id="replay-p2-deck" class="glass-input w-full p-2 rounded-lg"></select>
+              </div>
+              <div>
+                <label class="text-slate-400 block mb-1">P2 AI Tier</label>
+                <select id="replay-p2-tier" class="glass-input w-full p-2 rounded-lg">
+                  <option value="Casual" selected>Casual (Greedy)</option>
+                  <option value="Competitor">SO-ISMCTS (Competitor)</option>
+                </select>
+              </div>
+              <button id="btn-run-replay" onclick="runAnnotatedReplay()" class="py-2 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 font-bold text-white shadow transition">
+                ▶ Record Replay
+              </button>
+            </div>
+
+            <div id="replay-viewer-box" class="hidden space-y-4 pt-2 border-t border-slate-800/80">
+              <!-- Summary & Scrubber Controls -->
+              <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+                <div>
+                  <span id="replay-result-banner" class="font-bold text-amber-300 text-xs"></span>
+                  <span id="replay-meta-stats" class="text-[11px] text-slate-400 block"></span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button onclick="stepReplay(-1)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">⏮ Prev</button>
+                  <button onclick="stepReplay(1)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">Next ⏭</button>
+                  <button onclick="jumpNextMctsStep()" class="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-300 font-bold">Next ISMCTS 🔍</button>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-3">
+                <span id="replay-step-label" class="font-mono text-[11px] text-cyan-300 whitespace-nowrap">Step 1/1</span>
+                <input type="range" id="replay-scrubber" min="0" max="0" value="0" oninput="renderReplayStep(parseInt(this.value, 10))" class="w-full accent-indigo-500">
+                <span id="replay-winprob-label" class="font-mono text-[11px] text-emerald-400 whitespace-nowrap">P1 Win: 50%</span>
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <!-- Board Snapshot & Action -->
+                <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+                  <div class="p-2.5 rounded-lg bg-indigo-950/50 border border-indigo-500/30">
+                    <span id="replay-actor-badge" class="text-[10px] font-bold uppercase text-indigo-300 block"></span>
+                    <span id="replay-action-text" class="text-xs font-bold text-white"></span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2.5 text-[11px]">
+                    <div class="bg-slate-950/70 border border-emerald-500/30 rounded-lg p-2.5 space-y-1">
+                      <span class="font-bold text-emerald-300 block">P1 Board <span id="replay-p1-prizes" class="font-mono text-amber-300"></span></span>
+                      <div id="replay-p1-board" class="text-slate-300 space-y-0.5"></div>
+                    </div>
+                    <div class="bg-slate-950/70 border border-rose-500/30 rounded-lg p-2.5 space-y-1">
+                      <span class="font-bold text-rose-300 block">P2 Board <span id="replay-p2-prizes" class="font-mono text-amber-300"></span></span>
+                      <div id="replay-p2-board" class="text-slate-300 space-y-0.5"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- SO-ISMCTS Tree Breakdown -->
+                <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-bold text-amber-300 uppercase">SO-ISMCTS Search Tree Breakdown</span>
+                    <span id="replay-tree-meta" class="font-mono text-[10px] text-slate-400">--</span>
+                  </div>
+                  <div id="replay-mcts-candidates" class="space-y-2"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
         </div>
 
       </div>

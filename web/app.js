@@ -112,6 +112,8 @@ function populateArchetypeDropdowns() {
   fillSelect('plan-opp-select', '', 'Dragapult ex');
   fillSelect('arena-my-deck', '', "Teal Mask / Lillie's Clefairy");
   fillSelect('arena-opp-deck', '', 'Dragapult ex');
+  fillSelect('replay-p1-deck', '', 'Mega Lopunny ex / Dusknoir');
+  fillSelect('replay-p2-deck', '', 'Dragapult ex');
 }
 
 function loadPresetIntoGauntlet() {
@@ -646,22 +648,19 @@ async function generateStrategyGuide() {
 // TAB 5: AI COACH & INTERACTIVE PRACTICE ARENA
 // -------------------------------------------------------------
 function switchCoachMode(mode) {
-  const arenaEl = document.getElementById('coach-mode-arena');
-  const liveEl = document.getElementById('coach-mode-live');
-  const btnArena = document.getElementById('coach-sub-arena');
-  const btnLive = document.getElementById('coach-sub-live');
-
-  if (mode === 'arena') {
-    arenaEl.classList.remove('hidden');
-    liveEl.classList.add('hidden');
-    btnArena.className = "px-3 py-1.5 rounded-lg bg-cyan-600 text-white transition";
-    btnLive.className = "px-3 py-1.5 rounded-lg text-slate-400 transition";
-  } else {
-    arenaEl.classList.add('hidden');
-    liveEl.classList.remove('hidden');
-    btnLive.className = "px-3 py-1.5 rounded-lg bg-cyan-600 text-white transition";
-    btnArena.className = "px-3 py-1.5 rounded-lg text-slate-400 transition";
-  }
+  const modes = ['arena', 'live', 'audit'];
+  modes.forEach(m => {
+    const el = document.getElementById(`coach-mode-${m}`);
+    const btn = document.getElementById(`coach-sub-${m}`);
+    if (!el || !btn) return;
+    if (m === mode) {
+      el.classList.remove('hidden');
+      btn.className = "px-3 py-1.5 rounded-lg bg-cyan-600 text-white transition";
+    } else {
+      el.classList.add('hidden');
+      btn.className = "px-3 py-1.5 rounded-lg text-slate-400 transition";
+    }
+  });
 }
 
 function renderPokemonCardBox(p, isActive = false) {
@@ -866,6 +865,186 @@ async function evaluateLiveBoard() {
     `).join('');
   } catch (err) {
     alert("Network error: " + err.message);
+  }
+}
+
+// -------------------------------------------------------------
+// SUB-MODE C: SO-ISMCTS OPTIMALITY AUDIT & REPLAY INSPECTOR
+// -------------------------------------------------------------
+let activeReplayData = null;
+let activeReplayIdx = 0;
+
+async function runAIAuditSuite() {
+  const btn = document.getElementById('btn-run-audit');
+  btn.disabled = true;
+  btn.textContent = '⚡ Running 5-Layer Audit...';
+  try {
+    const res = await fetch('/api/run_ai_audit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ puzzle_iterations: 100, include_ladder: false })
+    });
+    const data = await res.json();
+    if (!data.success) {
+      alert("Audit failed: " + data.error);
+      return;
+    }
+    const a = data.audit;
+    const l1 = a.layer1_leak_audit;
+    const l2 = a.layer2_zero_sum;
+    const l3 = a.layer3_puzzles;
+
+    document.getElementById('audit-summary-cards').classList.remove('hidden');
+    document.getElementById('audit-puzzles-table').classList.remove('hidden');
+
+    const setCard = (id, pass, text, detail) => {
+      const sEl = document.getElementById(`${id}-status`);
+      const dEl = document.getElementById(`${id}-detail`);
+      sEl.className = `text-sm font-bold ${pass ? 'text-emerald-400' : 'text-rose-400'}`;
+      sEl.textContent = `${pass ? '✅ PASS' : '❌ FAIL'} — ${text}`;
+      dEl.textContent = detail;
+    };
+
+    setCard('audit-l1', l1.passed, 'No Deck/Hand Leaks', `Own deck shuffled: ${l1.own_deck_randomized} • Known top-deck kept: ${l1.known_top_deck_preserved}`);
+    setCard('audit-l2', l2.passed, `Max Error ${l2.max_asymmetry_error}`, `Exact zero-sum verified across ${l2.states_checked} mid-game boards`);
+    setCard('audit-l3', l3.passed, `${l3.score_passed}/${l3.score_total} (${l3.accuracy_pct}%)`, `Completed full audit in ${a.elapsed_seconds}s`);
+
+    document.getElementById('audit-puzzles-body').innerHTML = l3.puzzles.map(pz => {
+      const top = pz.top_candidates && pz.top_candidates[0];
+      const badge = pz.passed
+        ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">PASS</span>'
+        : '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">FAIL</span>';
+      return `
+        <tr class="hover:bg-slate-800/40">
+          <td class="p-2 font-mono font-bold text-indigo-300">${pz.id}</td>
+          <td class="p-2">${badge}</td>
+          <td class="p-2 text-slate-200">${pz.title}</td>
+          <td class="p-2 text-slate-300">${pz.chosen_desc}</td>
+          <td class="p-2 font-mono text-amber-300 whitespace-nowrap">${top ? `${top.visits} (${top.visit_share}%)` : '--'} • d=${pz.max_tree_depth}</td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    alert("Network error running audit: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🧪 Run Optimality Audit';
+  }
+}
+
+async function runAnnotatedReplay() {
+  const btn = document.getElementById('btn-run-replay');
+  btn.disabled = true;
+  btn.textContent = '⚡ Recording...';
+  try {
+    const res = await fetch('/api/replay_match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deck1_name: document.getElementById('replay-p1-deck').value,
+        deck2_name: document.getElementById('replay-p2-deck').value,
+        tier1: document.getElementById('replay-p1-tier').value,
+        tier2: document.getElementById('replay-p2-tier').value,
+        mcts_iterations: 60,
+        max_turns: 30
+      })
+    });
+    const data = await res.json();
+    if (!data.success) {
+      alert("Replay error: " + data.error);
+      return;
+    }
+    activeReplayData = data.replay;
+    activeReplayIdx = 0;
+
+    document.getElementById('replay-viewer-box').classList.remove('hidden');
+    document.getElementById('replay-result-banner').textContent = `🏆 Winner: ${activeReplayData.winner} (${activeReplayData.win_reason})`;
+    document.getElementById('replay-meta-stats').textContent = `${activeReplayData.total_turns} turns • ${activeReplayData.total_steps} actions • ${activeReplayData.mcts_decisions} SO-ISMCTS decisions (Avg depth: ${activeReplayData.avg_tree_depth}, Max depth: ${activeReplayData.max_tree_depth}) in ${activeReplayData.elapsed_seconds}s`;
+
+    const scrubber = document.getElementById('replay-scrubber');
+    scrubber.max = Math.max(0, activeReplayData.steps.length - 1);
+    scrubber.value = 0;
+    renderReplayStep(0);
+  } catch (err) {
+    alert("Network error recording replay: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '▶ Record Replay';
+  }
+}
+
+function stepReplay(delta) {
+  if (!activeReplayData || !activeReplayData.steps.length) return;
+  const next = Math.max(0, Math.min(activeReplayData.steps.length - 1, activeReplayIdx + delta));
+  document.getElementById('replay-scrubber').value = next;
+  renderReplayStep(next);
+}
+
+function jumpNextMctsStep() {
+  if (!activeReplayData || !activeReplayData.steps.length) return;
+  for (let i = activeReplayIdx + 1; i < activeReplayData.steps.length; i++) {
+    if (activeReplayData.steps[i].ismcts) {
+      document.getElementById('replay-scrubber').value = i;
+      renderReplayStep(i);
+      return;
+    }
+  }
+  // Wrap to first ISMCTS step
+  for (let i = 0; i <= activeReplayIdx; i++) {
+    if (activeReplayData.steps[i].ismcts) {
+      document.getElementById('replay-scrubber').value = i;
+      renderReplayStep(i);
+      return;
+    }
+  }
+}
+
+function renderReplayStep(idx) {
+  if (!activeReplayData || !activeReplayData.steps[idx]) return;
+  activeReplayIdx = idx;
+  const st = activeReplayData.steps[idx];
+
+  document.getElementById('replay-step-label').textContent = `Step ${st.step}/${activeReplayData.steps.length} (Turn ${st.turn})`;
+  document.getElementById('replay-winprob-label').textContent = `P1 Win: ${st.p1_win_prob}%`;
+  document.getElementById('replay-actor-badge').textContent = `Turn ${st.turn} • ${st.actor} • Stadium: ${st.stadium || 'None'}`;
+  document.getElementById('replay-action-text').textContent = st.action_desc;
+
+  const fmtSide = (side) => {
+    const act = side.active
+      ? `<div class="font-bold text-slate-100">Active: ${side.active.name} (${side.active.hp}/${side.active.max_hp} HP, ${side.active.energies}E${side.active.tool ? ', ' + side.active.tool : ''})</div>`
+      : `<div class="italic text-slate-500">Active: None</div>`;
+    const bench = side.bench.length
+      ? `<div class="text-slate-400">Bench: ${side.bench.map(b => `${b.name}(${b.hp}HP,${b.energies}E)`).join(', ')}</div>`
+      : `<div class="text-slate-500">Bench: Empty</div>`;
+    return `${act}${bench}<div class="text-[10px] text-slate-500">Hand: ${side.hand_count} • Deck: ${side.deck_count}</div>`;
+  };
+
+  document.getElementById('replay-p1-prizes').textContent = `(${st.p1.prizes} Prizes)`;
+  document.getElementById('replay-p2-prizes').textContent = `(${st.p2.prizes} Prizes)`;
+  document.getElementById('replay-p1-board').innerHTML = fmtSide(st.p1);
+  document.getElementById('replay-p2-board').innerHTML = fmtSide(st.p2);
+
+  const treeMeta = document.getElementById('replay-tree-meta');
+  const candEl = document.getElementById('replay-mcts-candidates');
+  if (st.ismcts) {
+    treeMeta.textContent = `${st.ismcts.iterations} iters • ${st.ismcts.tree_nodes} nodes • depth ${st.ismcts.max_tree_depth}`;
+    candEl.innerHTML = st.ismcts.top_candidates.map(c => `
+      <div class="p-2 rounded-lg ${c.selected ? 'bg-indigo-950/60 border border-indigo-400/60' : 'bg-slate-950/70 border border-slate-800'} space-y-1">
+        <div class="flex justify-between gap-2 text-[11px]">
+          <span class="${c.selected ? 'font-bold text-indigo-200' : 'text-slate-300'} truncate">${c.selected ? '★ ' : ''}${c.description}</span>
+          <span class="font-mono text-emerald-400 whitespace-nowrap">${c.win_prob}% (Q=${c.score >= 0 ? '+' : ''}${c.score})</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            <div class="h-full ${c.selected ? 'bg-indigo-400' : 'bg-slate-500'}" style="width: ${Math.min(100, c.visit_share)}%"></div>
+          </div>
+          <span class="font-mono text-[10px] text-slate-400 whitespace-nowrap">${c.visits}v (${c.visit_share}%) • P=${c.prior}</span>
+        </div>
+      </div>
+    `).join('');
+  } else {
+    treeMeta.textContent = 'Forced / Greedy move';
+    candEl.innerHTML = '<p class="italic text-slate-500 text-[11px]">This action was played by Greedy AI or was the only legal move (click "Next ISMCTS 🔍" to jump to the next searched decision).</p>';
   }
 }
 

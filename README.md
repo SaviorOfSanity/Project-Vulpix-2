@@ -24,8 +24,12 @@ A complete, zero-dependency Python Pokémon TCG Standard Format simulator, Multi
   - *Crustle* (`Mysterious Rock Inn` ex-wall), *Alakazam* (`Powerful Hand`) + *Dudunsparce* (`Run Away Draw`), *Slowking* (`Seek Inspiration` + *Academy at Night*), *Mega Excadrill ex* (3-Prize, `Maximum Drilling` 330 dmg) + *Metang* (`Metal Maker`).
   - **2026 H/I/J Staples & ACE SPECs**: *Battle Cage* (blocks bench damage counters), *Team Rocket's Watchtower* (shuts off Colorless Abilities), *Neutralization Zone*, *Air Balloon* ($-2$ retreat), *Counter Gain*, *Poké Pad*, *Mega Signal*, *Dawn*, *Hilda*, *Judge*, *Carmine*, *Kieran*, *Pokégear 3.0*, *Brilliant Blender*, *Sacred Ash*, *Energy Switch*, *Prism Energy*, *Neo Upper Energy*, *Legacy Energy* ($-1$ Prize), *Enriching Energy*, *Ignition Energy*, *Mist Energy* — plus a generic text-driven Standard Trainer fallback so all 240 Standard Trainers execute meaningfully in simulation.
 
-### 3. Multi-Tiered AI, Interactive Coach & Tournament Optimizers (`ai_opponents.py`, `ai_coach.py`, `deck_builder.py`, `meta_gauntlet.py`, `strategy_planner.py`)
-- **3 AI Opponent Tiers**: Tier 1 Casual (`TurnBasedGreedyAI`), Tier 2 Competitor (`CompetitorAI` ISMCTS), Tier 3 Championship Master (`ChampionshipMasterAI` deep multi-determinization ISMCTS).
+### 3. True Single-Observer ISMCTS, AI Coach & 5-Layer Optimality Suite (`ai_opponents.py`, `ai_coach.py`, `verify_ai_optimality.py`)
+- **Single-Observer Information-Set MCTS (`MCTSController`)**:
+  - **Honest Imperfect-Information Determinization**: Randomizes BOTH opponent hidden zones (`hand + deck + prizes`) AND active player's unknown `deck + prizes` (preserving only intentionally stacked top-deck cards via `Academy at Night` / `Ciphermaniac`).
+  - **Unified Information-Set Tree**: Semantic index-independent action keys + availability-aware ISMCTS-UCB + PUCT move priors + multi-action same-turn max-mean backup (`effective_q`) + root-turn discounting.
+  - **Strictly Zero-Sum Evaluation**: `eval(s, P1) + eval(s, P2) == 0.0` across all states, paired with full turn-boundary rollouts and explicit target branching for `Boss's Orders`, `Counter Catcher`, `Prime Catcher`, `Switch`, and `Cursed Blast`.
+- **5-Layer Verification Harness (`verify_ai_optimality.py`)**: Audits hidden-info leaks, zero-sum symmetry, **10 Championship Tactical Puzzles**, monotonic Elo scaling (`Random < Greedy < SO-ISMCTS`), and annotated turn-by-turn replays with tree telemetry.
 - **15 Active December 2026 Tournament Archetypes (100% H/I/J Legal)** from **LAIC São Paulo**, **Stuttgart Regional**, and **Las Vegas Regional**: *Dragapult ex*, *Dragapult / Blaziken ex*, *N's Zoroark ex*, *Teal Mask / Lillie's Clefairy (Basic Box)*, *Mega Lopunny ex / Dusknoir*, *Slowking*, *Alakazam / Dudunsparce*, *Teal Mask / Hydrapple ex*, *Mega Rayquaza ex*, *Mega Excadrill ex / Metang*, *Crustle*, *Dipplin / Thwackey (Festival Lead)*, *Raging Bolt ex*, *Ceruledge ex*, and *Terapagos ex* (plus 4 legacy G-mark archetypes kept tagged for historical comparison).
 - **Scratch Synthesizer & 16 Rogue Archetypes**: Builds 100% H/I/J Standard-legal 60-card decks around any of the 1,202 Standard Pokémon.
 - **2nd-Order Anti-Meta EV Optimizer**: Presets for **Dec 2026 LAIC/Vegas**, **Worlds Day 1**, and **Worlds Day 2** with optional **2nd-Order Counter-Meta Shift** modeling.
@@ -36,7 +40,7 @@ A complete, zero-dependency Python Pokémon TCG Standard Format simulator, Multi
 2. **Deck Builder** — Autocomplete across all 1,202 Pokémon & 29 ACE SPECs, targeted counter-deck synthesis (meta or custom pasted list), and 16 rogue archetypes with 1-click *Test in Gauntlet*.
 3. **Anti-Meta EV** — **Dec 2026 LAIC/Vegas** + Worlds Day 1 / Day 2 presets, 2nd-Order Counter-Meta Shift toggle, and horizontal candidate EV comparison.
 4. **Strategy Guide** — Matchup-specific prize roadmaps, weakness badges, Stadium/Ability alerts (`Battle Cage`, `Team Rocket's Watchtower`, `Psyduck Damp`, `Budew` lock), and Dos & Don'ts.
-5. **AI Coach & Practice Arena** — Play live turn-by-turn matches against Casual/Competitor/Master AI with instant blunder grading, OR analyze any Live PTCGL board state.
+5. **AI Coach, Practice Arena & Replay/ISMCTS Audit** — Play live turn-by-turn matches against Casual/Competitor/Master AI with instant blunder grading, analyze any Live PTCGL board state, run the 1-click **Optimality Audit**, or scrub through annotated AI-vs-AI replays inspecting exact SO-ISMCTS visit shares, Q-scores, and tree depth.
 
 ---
 
@@ -48,12 +52,17 @@ python run_app.py
 ```
 Opens automatically at `http://localhost:8080`.
 
+### Verify AI Play Optimality (5-Layer Audit & Tactical Puzzles)
+```bash
+python verify_ai_optimality.py --full
+```
+
 ### Sync Latest Official Standard Cards (TCGdex API)
 ```bash
 python sync_standard_cards.py
 ```
 
-### Run the Complete Automated Test Suite (71 Tests)
+### Run the Complete Automated Test Suite (73 Tests)
 ```bash
 python -m unittest test_game_engine.py test_deck_builder.py test_suite_vulpix.py test_server.py -v
 ```
@@ -76,13 +85,14 @@ python gui_app.py
 ├── deck_builder.py        # DeckValidator (with rotation check), Scratch Builder, PTCGL Parser & 2nd-Order Optimizer
 ├── meta_gauntlet.py       # Equal-AI Meta Gauntlet testing engine with true mulligan telemetry
 ├── ai_opponents.py        # Casual, Competitor, and Championship Master AI personas
-├── ai_coach.py            # ISMCTS AI Coach, Blunder Detector & Live PTCGL Board Adapter
+├── ai_coach.py            # SO-ISMCTS AI Coach, Blunder Detector & Live PTCGL Board Adapter
+├── verify_ai_optimality.py# 5-Layer AI Audit (Leak Check, Zero-Sum, 10 Tactical Puzzles, Ladder, Replay)
 ├── strategy_planner.py    # Data-driven Matchup Guide, Weakness Math & Prize-Map Planner
-├── server.py              # Zero-dependency ThreadingHTTPServer JSON REST API + Live Match Session Manager
+├── server.py              # Zero-dependency ThreadingHTTPServer JSON REST API + Replay/Audit Endpoints
 ├── run_app.py             # One-click Web Dashboard launcher
 ├── gui_app.py             # Native Tkinter Desktop GUI
 ├── web/                   # 5-tab Tailwind + Chart.js + Lucide Web Dashboard (index.html, app.js, styles.css)
-└── test_*.py              # 71 automated unit, mechanics, Standard catalog, builder, and REST API tests
+└── test_*.py              # 73 automated unit, mechanics, Standard catalog, SO-ISMCTS, and REST API tests
 ```
 
 ---

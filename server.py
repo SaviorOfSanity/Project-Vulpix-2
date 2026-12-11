@@ -39,6 +39,7 @@ from meta_gauntlet import MetaGauntlet
 from ai_coach import AICoach
 from ai_opponents import AIOpponentFactory
 from strategy_planner import StrategyPlanner
+from verify_ai_optimality import run_full_audit, record_annotated_replay
 
 PORT = 8080
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -252,6 +253,10 @@ class VulpixAPIHandler(SimpleHTTPRequestHandler):
                 self.handle_match_action(payload)
             elif self.path == '/api/match/coach':
                 self.handle_match_coach(payload)
+            elif self.path == '/api/run_ai_audit':
+                self.handle_run_ai_audit(payload)
+            elif self.path == '/api/replay_match':
+                self.handle_replay_match(payload)
             else:
                 self._send_json_response({"error": f"Unknown endpoint: {self.path}"}, 404)
         except Exception as e:
@@ -645,6 +650,30 @@ class VulpixAPIHandler(SimpleHTTPRequestHandler):
             "recommended_moves": eval_res["recommended_moves"],
             "tactical_advice": eval_res["tactical_advice"]
         })
+
+    def handle_run_ai_audit(self, payload: Dict):
+        puzzle_iters = max(30, min(200, int(payload.get("puzzle_iterations", 100))))
+        include_ladder = bool(payload.get("include_ladder", False))
+        report = run_full_audit(include_ladder=include_ladder, puzzle_iterations=puzzle_iters)
+        self._send_json_response({"success": True, "audit": report})
+
+    def handle_replay_match(self, payload: Dict):
+        deck1 = payload.get("deck1_name", "Mega Lopunny ex / Dusknoir")
+        deck2 = payload.get("deck2_name", "Dragapult ex")
+        tier1 = payload.get("tier1", "Competitor")
+        tier2 = payload.get("tier2", "Casual")
+        iters = max(20, min(160, int(payload.get("mcts_iterations", 60))))
+        max_turns = max(10, min(50, int(payload.get("max_turns", 30))))
+        replay = record_annotated_replay(
+            FACTORY,
+            deck1_name=deck1,
+            deck2_name=deck2,
+            tier1=tier1,
+            tier2=tier2,
+            mcts_iterations=iters,
+            max_turns=max_turns
+        )
+        self._send_json_response({"success": True, "replay": replay})
 
 
 def run_server(port: int = PORT):

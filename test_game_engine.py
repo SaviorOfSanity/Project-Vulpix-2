@@ -1030,6 +1030,17 @@ class TestEngineMechanics(unittest.TestCase):
         game._handle_simultaneous_knockouts(0, verbose=False, from_attack_damage=True)
         self.assertEqual(len(p1.prize_cards), p1_prizes - 1)
 
+    def test_so_ismcts_anti_cheat_zero_sum_and_tactical_puzzles(self):
+        """Verify SO-ISMCTS passes Layer 1 (no own-deck leak), Layer 2 (exact zero-sum), and Layer 3 (10/10 Championship puzzles)."""
+        from verify_ai_optimality import run_full_audit
+        audit = run_full_audit(include_ladder=False, puzzle_iterations=100)
+        self.assertTrue(audit["layer1_leak_audit"]["passed"], f"Leak audit failed: {audit['layer1_leak_audit']}")
+        self.assertTrue(audit["layer2_zero_sum"]["passed"], f"Zero-sum audit failed: {audit['layer2_zero_sum']}")
+        self.assertEqual(audit["layer2_zero_sum"]["max_asymmetry_error"], 0.0)
+        l3 = audit["layer3_puzzles"]
+        failed_puzzles = [p["id"] for p in l3["puzzles"] if not p["passed"]]
+        self.assertEqual(l3["score_passed"], l3["score_total"], f"Failed tactical puzzles: {failed_puzzles}")
+
 
 if __name__ == '__main__':
     unittest.main()

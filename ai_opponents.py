@@ -25,14 +25,14 @@ class CasualAI(TurnBasedGreedyAI):
 class CompetitorAI(MCTSController):
     """
     Tier 2 - Competitor AI.
-    Multi-Determinization Information-Set MCTS with tactical lookahead.
+    True Single-Observer ISMCTS with honest hidden-info determinization and turn-based rollouts.
     """
     def __init__(
         self,
         iteration_limit: int = 80,
         simulation_depth: int = 8,
-        exploration_constant: float = 1.414,
-        determinizations: int = 3
+        exploration_constant: float = 0.85,
+        determinizations: int = 4
     ):
         super().__init__(
             iteration_limit=iteration_limit,
@@ -46,14 +46,14 @@ class CompetitorAI(MCTSController):
 class ChampionshipMasterAI(MCTSController):
     """
     Tier 3 - Championship Master AI.
-    Deep Multi-Determinization ISMCTS (240+ iterations, 6 belief determinizations)
-    with prize-map optimization, hand disruption timing, and wall awareness.
+    Deep Single-Observer ISMCTS (240+ iterations, 3-round-trip turn rollouts)
+    with prize-map optimization, target branching, and wall awareness.
     """
     def __init__(
         self,
         iteration_limit: int = 240,
-        simulation_depth: int = 14,
-        exploration_constant: float = 1.25,
+        simulation_depth: int = 12,
+        exploration_constant: float = 0.80,
         determinizations: int = 6
     ):
         super().__init__(
