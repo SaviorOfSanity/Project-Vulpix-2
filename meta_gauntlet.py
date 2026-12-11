@@ -18,6 +18,7 @@ GameState = game_engine.GameState
 TurnBasedGreedyAI = game_engine.TurnBasedGreedyAI
 MCTSController = game_engine.MCTSController
 STANDARD_ARCHETYPES = game_engine.STANDARD_ARCHETYPES
+LEGACY_ARCHETYPES = getattr(game_engine, "LEGACY_ARCHETYPES", set())
 
 from deck_builder import DeckValidator, DeckBuilder
 from ai_opponents import AIOpponentFactory
@@ -63,6 +64,7 @@ class MetaGauntlet:
         mcts_depth: int = 6,
         ai_tier: str = "Competitor",
         opponent_subset: Optional[List[str]] = None,
+        include_legacy: bool = False,
         verbose: bool = False
     ) -> Dict:
         """
@@ -84,7 +86,13 @@ class MetaGauntlet:
         mulligan_games = 0
         total_games_played = 0
 
-        target_names = [n for n in (opponent_subset or list(self.archetypes.keys())) if n in self.archetypes]
+        if opponent_subset is not None:
+            target_names = [n for n in opponent_subset if n in self.archetypes]
+        else:
+            target_names = [
+                n for n in self.archetypes.keys()
+                if include_legacy or n not in LEGACY_ARCHETYPES
+            ]
         start_time = time.time()
 
         for meta_name in target_names:

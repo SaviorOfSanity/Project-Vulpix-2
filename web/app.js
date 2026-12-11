@@ -69,7 +69,9 @@ async function loadCardCatalog() {
     const data = await res.json();
     if (data.status === 'success') {
       const countEl = document.getElementById('header-card-count');
-      if (countEl) countEl.textContent = data.total_cards;
+      if (countEl) countEl.textContent = (data.standard_legal_count || data.total_cards).toLocaleString();
+      const printEl = document.getElementById('header-print-count');
+      if (printEl && data.total_prints) printEl.textContent = data.total_prints.toLocaleString();
 
       const populateList = (id, items) => {
         const el = document.getElementById(id);
@@ -94,7 +96,9 @@ function populateArchetypeDropdowns() {
     let html = prependHtml;
     names.forEach(name => {
       const esc = name.replace(/"/g, '&quot;');
-      html += `<option value="${esc}">${name}</option>`;
+      const isStd = archetypesData[name]?.is_standard_2026 !== false;
+      const label = isStd ? name : `${name} [Legacy G]`;
+      html += `<option value="${esc}">${label}</option>`;
     });
     el.innerHTML = html;
     if (defaultVal && names.includes(defaultVal)) {
@@ -102,7 +106,7 @@ function populateArchetypeDropdowns() {
     }
   };
 
-  fillSelect('gauntlet-preset-select', '<option value="">-- Or Select Standard Meta Preset --</option>');
+  fillSelect('gauntlet-preset-select', '<option value="">-- Or Select Dec 2026 Meta Preset --</option>');
   fillSelect('builder-target-select', '', 'Dragapult ex');
   fillSelect('plan-my-select', '<option value="">-- Use Pasted Deck from Gauntlet Tab --</option>', "Teal Mask / Lillie's Clefairy");
   fillSelect('plan-opp-select', '', 'Dragapult ex');
@@ -145,11 +149,11 @@ async function runGauntletSim() {
   const btn = document.getElementById('btn-run-gauntlet');
   const spinner = document.getElementById('gauntlet-spinner');
   const statusText = document.getElementById('gauntlet-status-text');
-  const numArchetypes = Object.keys(archetypesData).length || 14;
+  const stdArchetypesCount = Object.values(archetypesData).filter(a => a.is_standard_2026 !== false).length || 15;
 
   btn.disabled = true;
   spinner.classList.remove('hidden');
-  statusText.textContent = `Simulating ${gamesCount * numArchetypes} fair ${aiTier} matches across ${numArchetypes} archetypes...`;
+  statusText.textContent = `Simulating ${gamesCount * stdArchetypesCount} fair ${aiTier} matches across ${stdArchetypesCount} Dec 2026 Standard archetypes...`;
 
   try {
     const res = await fetch('/api/run_gauntlet', {
@@ -424,12 +428,18 @@ async function parsePastedDeck(context) {
     if (data.success) {
       const statusBadge = document.getElementById(`${context}-valid-badge`);
       if (statusBadge) {
-        statusBadge.textContent = data.is_valid
-          ? `✅ Legal 60-Card Deck (${data.composition.pokemon}/${data.composition.trainers}/${data.composition.energy})`
-          : `❌ Invalid: ${data.errors[0]}`;
-        statusBadge.className = data.is_valid
-          ? "px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-          : "px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40";
+        const compStr = `${data.composition.pokemon}/${data.composition.trainers}/${data.composition.energy}`;
+        const rotated = data.rotated_cards || [];
+        if (data.is_valid && rotated.length === 0) {
+          statusBadge.textContent = `✅ 2026 Standard Legal H/I/J (${compStr})`;
+          statusBadge.className = "px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+        } else if (data.is_valid && rotated.length > 0) {
+          statusBadge.textContent = `⚠️ Valid 60 (${compStr}) • ${rotated.length} Rotated G-Mark Card(s): ${rotated.slice(0, 3).join(', ')}`;
+          statusBadge.className = "px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40";
+        } else {
+          statusBadge.textContent = `❌ Invalid: ${data.errors[0]}`;
+          statusBadge.className = "px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40";
+        }
       }
     }
   } catch (err) {
@@ -465,9 +475,15 @@ function updateSliderTotals() {
 }
 
 function applyWorldsPreset(preset) {
-  const vals = preset === 'day1'
-    ? { dp: 43, tm: 11, zr: 8, ak: 7, sk: 6, ex: 4, cz: 21 }
-    : { dp: 30, tm: 14, zr: 8, ak: 10, sk: 8, ex: 6, cz: 24 };
+  let vals;
+  if (preset === 'dec2026') {
+    // Verified Nov/Dec 2026 LAIC São Paulo + Stuttgart + Las Vegas Regional field
+    vals = { dp: 20, tm: 14, zr: 15, ak: 8, sk: 8, ex: 19, cz: 16 };
+  } else if (preset === 'day1') {
+    vals = { dp: 43, tm: 11, zr: 8, ak: 7, sk: 6, ex: 15, cz: 10 };
+  } else {
+    vals = { dp: 30, tm: 14, zr: 8, ak: 10, sk: 8, ex: 16, cz: 14 };
+  }
 
   Object.keys(vals).forEach(k => {
     const el = document.getElementById(`slider-${k}`);
@@ -498,10 +514,12 @@ async function runAntiMetaOptimizer() {
     "N's Zoroark ex": zrShare / total,
     "Alakazam / Dudunsparce": akShare / total,
     "Slowking": skShare / total,
-    "Mega Excadrill ex / Metang": (exShare * 0.55) / total,
-    "Crustle": (exShare * 0.45) / total,
-    "Charizard ex": (czShare * 0.5) / total,
-    "Gardevoir ex": (czShare * 0.5) / total
+    "Mega Lopunny ex / Dusknoir": (exShare * 0.45) / total,
+    "Mega Rayquaza ex": (exShare * 0.32) / total,
+    "Mega Excadrill ex / Metang": (exShare * 0.23) / total,
+    "Teal Mask / Hydrapple ex": (czShare * 0.40) / total,
+    "Crustle": (czShare * 0.35) / total,
+    "Dipplin / Thwackey (Festival Lead)": (czShare * 0.25) / total
   };
 
   const btn = document.getElementById('btn-run-antimeta');

@@ -22,6 +22,7 @@ import os
 import json
 import uuid
 import threading
+import urllib.parse
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from typing import Dict, Any, List
 
@@ -31,6 +32,7 @@ Player = game_engine.Player
 GameState = game_engine.GameState
 PokemonCard = game_engine.PokemonCard
 STANDARD_ARCHETYPES = game_engine.STANDARD_ARCHETYPES
+LEGACY_ARCHETYPES = getattr(game_engine, "LEGACY_ARCHETYPES", set())
 
 from deck_builder import DeckBuilder, DeckValidator, AntiMetaOptimizer
 from meta_gauntlet import MetaGauntlet
@@ -157,26 +159,54 @@ class VulpixAPIHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path == '/api/archetypes':
+        parsed = urllib.parse.urlparse(self.path)
+        clean_path = parsed.path
+
+        if clean_path == '/api/archetypes':
             summary = {}
             for name, dlist in STANDARD_ARCHETYPES.items():
+                is_std_2026 = name not in LEGACY_ARCHETYPES
                 summary[name] = {
                     "card_count": len(dlist),
+                    "is_standard_2026": is_std_2026,
+                    "format_label": "Dec 2026 Standard (H/I/J)" if is_std_2026 else "Legacy (Pre-Rotation G)",
                     "ptcgl_text": BUILDER.export_to_ptcgl(dlist)
                 }
-            self._send_json_response({"status": "success", "archetypes": summary})
-            return
-
-        if self.path == '/api/cards':
-            pokemon = sorted([c["name"] for c in FACTORY.cards_data if c.get("card_type") == "Pokemon"])
-            ace_specs = sorted([c["name"] for c in FACTORY.cards_data if c.get("is_ace_spec", False)])
-            trainers = sorted([c["name"] for c in FACTORY.cards_data if c.get("card_type") == "Trainer"])
-            energies = sorted([c["name"] for c in FACTORY.cards_data if c.get("card_type") == "Energy"])
-            stadiums = sorted([c["name"] for c in FACTORY.cards_data if c.get("trainer_type") == "Stadium"])
-            tools = sorted([c["name"] for c in FACTORY.cards_data if c.get("trainer_type") == "Tool"])
             self._send_json_response({
                 "status": "success",
+                "standard_2026_count": sum(1 for v in summary.values() if v["is_standard_2026"]),
+                "archetypes": summary
+            })
+            return
+
+        if clean_path == '/api/cards':
+            qs = urllib.parse.parse_qs(parsed.query)
+            q_filter = (qs.get('q', [''])[0] or '').strip().lower()
+            std_only = (qs.get('standard_only', ['false'])[0].lower() == 'true')
+
+            cards_pool = FACTORY.cards_data
+            if std_only:
+                cards_pool = [c for c in cards_pool if c.get("standard_legal", False)]
+            if q_filter:
+                cards_pool = [c for c in cards_pool if q_filter in c["name"].lower()]
+
+            pokemon = sorted([c["name"] for c in cards_pool if c.get("card_type") == "Pokemon"])
+            ace_specs = sorted([c["name"] for c in cards_pool if c.get("is_ace_spec", False)])
+            trainers = sorted([c["name"] for c in cards_pool if c.get("card_type") == "Trainer"])
+            energies = sorted([c["name"] for c in cards_pool if c.get("card_type") == "Energy"])
+            stadiums = sorted([c["name"] for c in cards_pool if c.get("trainer_type") == "Stadium"])
+            tools = sorted([c["name"] for c in cards_pool if c.get("trainer_type") == "Tool"])
+            std_count = sum(1 for c in FACTORY.cards_data if c.get("standard_legal", False))
+            meta_stats = getattr(BUILDER, "standard_meta_stats", {}) or {}
+
+            self._send_json_response({
+                "status": "success",
+                "format": "December 2026 Standard (Regulation Marks H, I, J)",
+                "regulation_marks": ["H", "I", "J"],
                 "total_cards": len(FACTORY.cards_data),
+                "standard_legal_count": std_count,
+                "total_prints": meta_stats.get("total_standard_prints", std_count),
+                "sets_count": meta_stats.get("sets_count", 20),
                 "pokemon": pokemon,
                 "ace_specs": ace_specs,
                 "trainers": trainers,
@@ -187,7 +217,6 @@ class VulpixAPIHandler(SimpleHTTPRequestHandler):
             return
 
         # Fallback to serving static files from ./web
-        clean_path = self.path.split('?', 1)[0]
         if clean_path == '/' or not os.path.exists(os.path.join(WEB_DIR, clean_path.lstrip('/'))):
             self.path = '/index.html'
         super().do_GET()
@@ -237,6 +266,7 @@ class VulpixAPIHandler(SimpleHTTPRequestHandler):
             return
 
         is_valid, errors = DeckValidator.validate_deck(decklist, FACTORY)
+        rotated_cards = DeckValidator.get_rotated_cards(decklist, FACTORY)
         if unknown_cards:
             errors.append(f"Unrecognized card(s) not in database: {', '.join(unknown_cards[:5])}")
             is_valid = False
@@ -249,6 +279,8 @@ class VulpixAPIHandler(SimpleHTTPRequestHandler):
         self._send_json_response({
             "success": True,
             "is_valid": is_valid,
+            "is_standard_2026_legal": bool(is_valid and len(rotated_cards) == 0),
+            "rotated_cards": rotated_cards,
             "errors": errors,
             "unknown_cards": unknown_cards,
             "total_cards": len(decklist),

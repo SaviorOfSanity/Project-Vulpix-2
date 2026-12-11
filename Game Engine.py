@@ -20,6 +20,7 @@ Includes:
 """
 
 import os
+import re
 import json
 import math
 import time
@@ -129,6 +130,8 @@ class PokemonCard(Card):
         self.base_card = None  # Underlying card when evolved
         self.turn_played = -1  # Turn number when card was put into play (-1 for setup)
         self.ability_used_this_turn = False
+        self.moved_to_active_this_turn = False  # Tracked for Mega Lopunny ex Gale Thrust (+170)
+        self.cannot_attack_turn = -1  # Tracked for attacks that prevent attacking next turn (N's Zekrom, Blaziken ex)
 
     def get_effective_max_hp(self) -> int:
         """Returns max HP accounting for attached Pokémon Tool boosts (e.g. Hero's Cape +100, Bravery Charm +50, Ancient Booster +60)."""
@@ -155,25 +158,48 @@ class PokemonCard(Card):
                 print(f"{self.name} has been knocked out!")
         return self.is_knocked_out()
 
-    def get_effective_retreat_cost(self, player=None) -> int:
-        """Calculates retreat cost accounting for passive abilities like Archaludon ex's Metal Bridge and Latias ex's Skyliner."""
+    def get_effective_retreat_cost(self, player=None, game_state=None) -> int:
+        """Calculates retreat cost accounting for passive abilities (Metal Bridge, Latias ex Skyliner) and Tools (Air Balloon)."""
         if player:
             in_play = [player.active_pokemon] + player.bench
-            has_skyliner = any(p and p.ability and p.ability.get("name") == "Skyliner" for p in in_play)
+            has_skyliner = any(p and p.is_ability_active(game_state) and p.ability.get("name") == "Skyliner" for p in in_play)
             if has_skyliner and self.stage == "Basic":
                 return 0
-            has_metal_bridge = any(p and p.ability and p.ability.get("name") == "Metal Bridge" for p in in_play)
+            has_metal_bridge = any(p and p.is_ability_active(game_state) and p.ability.get("name") == "Metal Bridge" for p in in_play)
             if has_metal_bridge:
-                has_metal_energy = any(e.energy_type == EnergyType.METAL or getattr(e, 'is_rainbow', False) for e in self.attached_energy)
+                has_metal_energy = any(e.energy_type == EnergyType.METAL or getattr(e, 'is_rainbow', False) or (getattr(e, 'is_basic_rainbow', False) and self.stage == "Basic") for e in self.attached_energy)
                 if has_metal_energy:
                     return 0
-        return self.retreat_cost
+        reduction = 0
+        if self.attached_tool and getattr(self.attached_tool, 'tool_retreat_reduction', 0) > 0:
+            reduction += self.attached_tool.tool_retreat_reduction
+        return max(0, self.retreat_cost - reduction)
 
     def has_mist_energy(self) -> bool:
         return any(getattr(e, 'effect_protection', False) for e in self.attached_energy)
 
-    def has_ability(self) -> bool:
-        return bool(self.ability)
+    def is_ability_active(self, game_state=None) -> bool:
+        """Returns True if this Pokémon has an Ability that is NOT suppressed by Stadiums/Abilities (e.g. Team Rocket's Watchtower, Psyduck Damp)."""
+        if not self.ability:
+            return False
+        if game_state:
+            # Team Rocket's Watchtower: Colorless Pokémon in play have no Abilities
+            if (
+                game_state.active_stadium
+                and game_state.active_stadium.name == "Team Rocket's Watchtower"
+                and self.element == EnergyType.COLORLESS
+            ):
+                return False
+            # Psyduck (Damp): Pokémon in play lose Abilities that require self-KO (Cursed Blast)
+            if self.ability.get("name") == "Cursed Blast":
+                for pl in game_state.players:
+                    for p in ([pl.active_pokemon] + pl.bench):
+                        if p and p.ability and p.ability.get("name") == "Damp":
+                            return False
+        return True
+
+    def has_ability(self, game_state=None) -> bool:
+        return self.is_ability_active(game_state)
 
     def get_total_energy_units(self, game_state=None, player=None) -> int:
         total = 0
@@ -183,6 +209,10 @@ class PokemonCard(Card):
             behind_in_prizes = len(player.prize_cards) > len(opp.prize_cards)
         for e in self.attached_energy:
             if getattr(e, 'is_reversal', False) and behind_in_prizes and self.stage != "Basic" and not self.is_rule_box:
+                total += 3
+            elif getattr(e, 'is_stage2_double_rainbow', False) and self.stage == "Stage 2":
+                total += 2
+            elif getattr(e, 'is_evo_triple_colorless', False) and self.stage in ("Stage 1", "Stage 2"):
                 total += 3
             else:
                 total += getattr(e, 'energy_units', 1)
@@ -195,7 +225,7 @@ class PokemonCard(Card):
         # Bloodmoon Ursaluna ex: Seasoned Skill reduces Blood Moon cost by 1 Colorless per opponent Prize taken
         if (
             game_state and player
-            and self.ability and self.ability.get("name") == "Seasoned Skill"
+            and self.is_ability_active(game_state) and self.ability.get("name") == "Seasoned Skill"
             and (attack_name == "Blood Moon" or attack_name is None)
         ):
             opp = game_state.get_opponent(player)
@@ -211,6 +241,16 @@ class PokemonCard(Card):
             opp = game_state.get_opponent(player)
             behind_in_prizes = len(player.prize_cards) > len(opp.prize_cards)
 
+        # Counter Gain Tool: if behind in prizes, attacks cost 1 less Colorless
+        if (
+            attack_name is not None
+            and behind_in_prizes
+            and self.attached_tool
+            and self.attached_tool.name == "Counter Gain"
+            and EnergyType.COLORLESS in cost_copy
+        ):
+            cost_copy.remove(EnergyType.COLORLESS)
+
         colored_pool = []
         rainbow_count = 0
         total_units = 0
@@ -219,12 +259,22 @@ class PokemonCard(Card):
                 rainbow_count += 3
                 total_units += 3
                 continue
+            if getattr(e, 'is_stage2_double_rainbow', False) and self.stage == "Stage 2":
+                rainbow_count += 2
+                total_units += 2
+                continue
+            if getattr(e, 'is_evo_triple_colorless', False) and self.stage in ("Stage 1", "Stage 2"):
+                total_units += 3
+                continue
 
             units = getattr(e, 'energy_units', 1)
             total_units += units
-            if getattr(e, 'is_rainbow', False):
-                # Luminous Energy only provides rainbow if NO other Special Energy is attached
-                if special_count == 1:
+            if getattr(e, 'is_basic_rainbow', False):
+                if self.stage == "Basic":
+                    rainbow_count += units
+            elif getattr(e, 'is_rainbow', False):
+                # Luminous Energy only provides rainbow if NO other Special Energy is attached; Legacy Energy always provides rainbow
+                if e.name != "Luminous Energy" or special_count == 1:
                     rainbow_count += units
             elif not getattr(e, 'is_special', False) or e.energy_type != EnergyType.COLORLESS:
                 colored_pool.extend([e.energy_type] * units)
@@ -336,6 +386,8 @@ class PokemonCard(Card):
         cloned.special_conditions = {k: dict(v) for k, v in self.special_conditions.items()}
         cloned.turn_played = self.turn_played
         cloned.ability_used_this_turn = self.ability_used_this_turn
+        cloned.moved_to_active_this_turn = self.moved_to_active_this_turn
+        cloned.cannot_attack_turn = self.cannot_attack_turn
         if self.base_card:
             cloned.base_card = self.base_card.clone()
         return cloned
@@ -354,7 +406,8 @@ class TrainerCard(Card):
         tool_condition: str = None,
         tool_target: str = None,
         prevents_conditions: bool = False,
-        tool_prize_reduction: int = 0
+        tool_prize_reduction: int = 0,
+        tool_retreat_reduction: int = 0
     ):
         super().__init__(name, CardType.TRAINER, is_ace_spec=is_ace_spec)
         self.trainer_type = trainer_type
@@ -366,6 +419,7 @@ class TrainerCard(Card):
         self.tool_target = tool_target
         self.prevents_conditions = prevents_conditions
         self.tool_prize_reduction = tool_prize_reduction
+        self.tool_retreat_reduction = tool_retreat_reduction
 
     @staticmethod
     def _discard_lowest_value(player, count: int = 1):
@@ -456,7 +510,9 @@ class TrainerCard(Card):
                 my_swapped = player.bench.pop(best_my_idx)
                 player.bench.append(player.active_pokemon)
                 player.active_pokemon.clear_special_conditions()
+                player.active_pokemon.cannot_attack_turn = -1
                 player.active_pokemon = my_swapped
+                player.active_pokemon.moved_to_active_this_turn = True
 
                 if verbose:
                     print(f"  Prime Catcher gusted {opp_swapped.name} and switched active to {my_swapped.name}!")
@@ -764,7 +820,9 @@ class TrainerCard(Card):
                 swapped = player.bench.pop(best_my_idx)
                 player.bench.append(player.active_pokemon)
                 player.active_pokemon.clear_special_conditions()
+                player.active_pokemon.cannot_attack_turn = -1
                 player.active_pokemon = swapped
+                player.active_pokemon.moved_to_active_this_turn = True
                 if verbose:
                     print(f"{player.name} used Switch: {swapped.name} is now Active.")
 
@@ -937,6 +995,257 @@ class TrainerCard(Card):
                             player.shuffle_deck()
                             return
 
+        # --- DECEMBER 2026 STANDARD FORMAT (H/I/J) STAPLES ---
+        elif self.name == "Poké Pad":
+            best_i = None
+            in_play_names = {p.name for p in ([player.active_pokemon] + player.bench) if p}
+            best_sc = -1
+            for i, c in enumerate(player.deck):
+                if isinstance(c, PokemonCard) and not c.is_rule_box:
+                    sc = 120 if (c.stage in ("Stage 1", "Stage 2") and c.evolves_from in in_play_names) else (80 if c.stage == "Basic" else 50)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_i = i
+            if best_i is not None:
+                found = player.deck.pop(best_i)
+                player.hand.append(found)
+                if verbose:
+                    print(f"  Poké Pad searched non-Rule Box Pokémon {found.name} into hand.")
+            player.shuffle_deck()
+
+        elif self.name == "Mega Signal":
+            for i, c in enumerate(player.deck):
+                if isinstance(c, PokemonCard) and c.name.startswith("Mega ") and c.name.endswith(" ex"):
+                    found = player.deck.pop(i)
+                    player.hand.append(found)
+                    if verbose:
+                        print(f"  Mega Signal searched {found.name} into hand.")
+                    break
+            player.shuffle_deck()
+
+        elif self.name == "N's PP Up":
+            n_bench = [b for b in player.bench if b and (b.tag == "N" or b.name.startswith("N's "))]
+            if n_bench:
+                for i, c in enumerate(player.discard_pile):
+                    if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False):
+                        e = player.discard_pile.pop(i)
+                        target = max(n_bench, key=lambda b: (1 if b.is_rule_box else 0, -len(b.attached_energy)))
+                        target.attached_energy.append(e)
+                        if verbose:
+                            print(f"  N's PP Up attached {e.name} from discard to benched {target.name}.")
+                        break
+
+        elif self.name == "Brilliant Blender":
+            # Discard up to 5 cards from deck (prioritize Basic Energy for Ceruledge / Blaziken / N's PP Up)
+            discarded = 0
+            for i in range(len(player.deck) - 1, -1, -1):
+                if discarded >= 5:
+                    break
+                c = player.deck[i]
+                if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False):
+                    player.discard_pile.append(player.deck.pop(i))
+                    discarded += 1
+            player.shuffle_deck()
+            if verbose:
+                print(f"  Brilliant Blender discarded {discarded} card(s) from deck.")
+
+        elif self.name == "Carmine":
+            player.discard_pile.extend(player.hand)
+            player.hand = []
+            drawn = player.draw_cards(5)
+            if verbose:
+                print(f"  Carmine discarded hand and drew {len(drawn)} cards.")
+
+        elif self.name == "Judge":
+            for p in [player, opp]:
+                p.deck.extend(p.hand)
+                p.hand = []
+                p.shuffle_deck()
+                drawn = p.draw_cards(4)
+                if verbose:
+                    print(f"  Judge: {p.name} shuffled hand and drew {len(drawn)} cards.")
+
+        elif self.name == "Hilda":
+            # Search 1 Evolution Pokémon + 1 Energy card
+            in_play_names = {p.name for p in ([player.active_pokemon] + player.bench) if p}
+            evo_idx = None
+            for i, c in enumerate(player.deck):
+                if isinstance(c, PokemonCard) and c.stage in ("Stage 1", "Stage 2"):
+                    if c.evolves_from in in_play_names:
+                        evo_idx = i
+                        break
+                    if evo_idx is None:
+                        evo_idx = i
+            if evo_idx is not None:
+                found_p = player.deck.pop(evo_idx)
+                player.hand.append(found_p)
+                if verbose:
+                    print(f"  Hilda searched Evolution {found_p.name}.")
+            for i, c in enumerate(player.deck):
+                if isinstance(c, EnergyCard):
+                    found_e = player.deck.pop(i)
+                    player.hand.append(found_e)
+                    if verbose:
+                        print(f"  Hilda searched Energy {found_e.name}.")
+                    break
+            player.shuffle_deck()
+
+        elif self.name == "Dawn":
+            # Search 1 Basic, 1 Stage 1, and 1 Stage 2 Pokémon
+            for stage_req in ("Basic", "Stage 1", "Stage 2"):
+                for i, c in enumerate(player.deck):
+                    if isinstance(c, PokemonCard) and c.stage == stage_req:
+                        found = player.deck.pop(i)
+                        player.hand.append(found)
+                        if verbose:
+                            print(f"  Dawn searched {stage_req} {found.name}.")
+                        break
+            player.shuffle_deck()
+
+        elif self.name == "Brock's Scouting":
+            # Prefer an Evolution that evolves something in play, else up to 2 Basic Pokémon
+            in_play_names = {p.name for p in ([player.active_pokemon] + player.bench) if p}
+            evo_idx = next((i for i, c in enumerate(player.deck) if isinstance(c, PokemonCard) and c.stage in ("Stage 1", "Stage 2") and c.evolves_from in in_play_names), None)
+            if evo_idx is not None:
+                found = player.deck.pop(evo_idx)
+                player.hand.append(found)
+                if verbose:
+                    print(f"  Brock's Scouting searched Evolution {found.name}.")
+            else:
+                taken = 0
+                for i in range(len(player.deck) - 1, -1, -1):
+                    if taken >= 2:
+                        break
+                    if isinstance(player.deck[i], PokemonCard) and player.deck[i].stage == "Basic":
+                        found = player.deck.pop(i)
+                        player.hand.append(found)
+                        taken += 1
+                        if verbose:
+                            print(f"  Brock's Scouting searched Basic {found.name}.")
+            player.shuffle_deck()
+
+        elif self.name == "Colress's Tenacity":
+            for i, c in enumerate(player.deck):
+                if isinstance(c, TrainerCard) and c.trainer_type == TrainerType.STADIUM:
+                    player.hand.append(player.deck.pop(i))
+                    break
+            for i, c in enumerate(player.deck):
+                if isinstance(c, EnergyCard):
+                    player.hand.append(player.deck.pop(i))
+                    break
+            player.shuffle_deck()
+
+        elif self.name == "Kieran":
+            # Choose +30 damage vs Pokémon ex if active can attack, otherwise switch active
+            if player.active_pokemon and opp.active_pokemon and opp.active_pokemon.is_rule_box:
+                game_state.kieran_bonus_this_turn = True
+                if verbose:
+                    print(f"  Kieran boosted {player.name}'s attacks by +30 vs opponent's Active Pokémon ex!")
+            elif player.bench:
+                best_my_idx = max(range(len(player.bench)), key=lambda idx: len(player.bench[idx].attached_energy) * 30 - player.bench[idx].damage_counters * 0.2)
+                swapped = player.bench.pop(best_my_idx)
+                player.bench.append(player.active_pokemon)
+                player.active_pokemon.clear_special_conditions()
+                player.active_pokemon.cannot_attack_turn = -1
+                player.active_pokemon = swapped
+                player.active_pokemon.moved_to_active_this_turn = True
+                if verbose:
+                    print(f"  Kieran switched {swapped.name} to Active!")
+
+        elif self.name == "Pokégear 3.0":
+            top_7 = [player.deck.pop(0) for _ in range(min(7, len(player.deck)))]
+            taken = None
+            remaining = []
+            for c in top_7:
+                if taken is None and isinstance(c, TrainerCard) and c.trainer_type == TrainerType.SUPPORTER:
+                    taken = c
+                    player.hand.append(c)
+                else:
+                    remaining.append(c)
+            player.deck.extend(remaining)
+            player.shuffle_deck()
+            if verbose and taken:
+                print(f"  Pokégear 3.0 found Supporter {taken.name}.")
+
+        elif self.name == "Sacred Ash":
+            pokes = [c for c in player.discard_pile if isinstance(c, PokemonCard)][:5]
+            for c in pokes:
+                player.discard_pile.remove(c)
+                player.deck.append(c)
+            player.shuffle_deck()
+            if verbose and pokes:
+                print(f"  Sacred Ash shuffled {len(pokes)} Pokémon from discard into deck.")
+
+        elif self.name == "Energy Retrieval":
+            energies = [c for c in player.discard_pile if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False)][:2]
+            for e in energies:
+                player.discard_pile.remove(e)
+                player.hand.append(e)
+            if verbose and energies:
+                print(f"  Energy Retrieval returned {len(energies)} Basic Energy to hand.")
+
+        elif self.name == "Energy Switch":
+            # Move 1 Basic Energy from a benched Pokémon with spare energy to the Active (or vice versa if Active can't attack)
+            if player.active_pokemon and player.bench:
+                donor = next((b for b in player.bench if any(not getattr(e, 'is_special', False) for e in b.attached_energy)), None)
+                if donor:
+                    e = next(e for e in donor.attached_energy if not getattr(e, 'is_special', False))
+                    donor.attached_energy.remove(e)
+                    player.active_pokemon.attached_energy.append(e)
+                    if verbose:
+                        print(f"  Energy Switch moved {e.name} from {donor.name} to {player.active_pokemon.name}.")
+
+        else:
+            # Generic Standard Trainer text-driven fallback so all 240+ Standard Trainers play meaningfully!
+            desc = (self.effect_description or "").lower()
+            if "shuffle your hand into your deck" in desc:
+                m = re.search(r'draw (\d+) card', desc)
+                draw_n = int(m.group(1)) if m else 4
+                player.deck.extend(player.hand)
+                player.hand = []
+                player.shuffle_deck()
+                player.draw_cards(draw_n)
+            elif "discard your hand" in desc and "draw" in desc:
+                m = re.search(r'draw (\d+) card', desc)
+                draw_n = int(m.group(1)) if m else 5
+                player.discard_pile.extend(player.hand)
+                player.hand = []
+                player.draw_cards(draw_n)
+            elif re.search(r'draw (\d+) card', desc):
+                m = re.search(r'draw (\d+) card', desc)
+                player.draw_cards(int(m.group(1)))
+            elif re.search(r'heal (\d+) damage', desc):
+                m = re.search(r'heal (\d+) damage', desc)
+                heal_amt = int(m.group(1))
+                in_play = [p for p in ([player.active_pokemon] + player.bench) if p and p.damage_counters > 0]
+                if in_play:
+                    tgt = max(in_play, key=lambda p: p.damage_counters)
+                    tgt.damage_counters = max(0, tgt.damage_counters - heal_amt)
+            elif "search your deck for" in desc and "energy" in desc:
+                for i, c in enumerate(player.deck):
+                    if isinstance(c, EnergyCard):
+                        player.hand.append(player.deck.pop(i))
+                        break
+                player.shuffle_deck()
+            elif "search your deck for" in desc and "pokémon" in desc:
+                best_i = game_state._choose_pokemon_from_deck(player)
+                if best_i is not None:
+                    player.hand.append(player.deck.pop(best_i))
+                player.shuffle_deck()
+            elif "switch in 1 of your opponent's benched" in desc and opp.bench:
+                gust_idx = self._choose_best_gust_index(game_state, player, opp)
+                swapped_in = opp.bench.pop(gust_idx)
+                opp.bench.append(opp.active_pokemon)
+                opp.active_pokemon.clear_special_conditions()
+                opp.active_pokemon = swapped_in
+            elif "switch your active pokémon" in desc and player.bench:
+                swapped = player.bench.pop(0)
+                player.bench.append(player.active_pokemon)
+                player.active_pokemon.clear_special_conditions()
+                player.active_pokemon.cannot_attack_turn = -1
+                player.active_pokemon = swapped
+                player.active_pokemon.moved_to_active_this_turn = True
+
     def clone(self):
         return TrainerCard(
             name=self.name,
@@ -949,7 +1258,8 @@ class TrainerCard(Card):
             tool_condition=self.tool_condition,
             tool_target=self.tool_target,
             prevents_conditions=self.prevents_conditions,
-            tool_prize_reduction=self.tool_prize_reduction
+            tool_prize_reduction=self.tool_prize_reduction,
+            tool_retreat_reduction=self.tool_retreat_reduction
         )
 
 
@@ -964,9 +1274,15 @@ class EnergyCard(Card):
         on_attach_switch: bool = False,
         effect_protection: bool = False,
         is_rainbow: bool = False,
-        is_reversal: bool = False
+        is_reversal: bool = False,
+        is_ace_spec: bool = False,
+        is_basic_rainbow: bool = False,
+        is_stage2_double_rainbow: bool = False,
+        is_evo_triple_colorless: bool = False,
+        prize_reduction: int = 0,
+        on_attach_draw: int = 0
     ):
-        super().__init__(name, CardType.ENERGY, is_ace_spec=False)
+        super().__init__(name, CardType.ENERGY, is_ace_spec=is_ace_spec)
         self.energy_type = energy_type
         self.is_special = is_special
         self.energy_units = energy_units
@@ -975,6 +1291,11 @@ class EnergyCard(Card):
         self.effect_protection = effect_protection
         self.is_rainbow = is_rainbow
         self.is_reversal = is_reversal
+        self.is_basic_rainbow = is_basic_rainbow
+        self.is_stage2_double_rainbow = is_stage2_double_rainbow
+        self.is_evo_triple_colorless = is_evo_triple_colorless
+        self.prize_reduction = prize_reduction
+        self.on_attach_draw = on_attach_draw
 
     def clone(self):
         return EnergyCard(
@@ -986,7 +1307,13 @@ class EnergyCard(Card):
             on_attach_switch=self.on_attach_switch,
             effect_protection=self.effect_protection,
             is_rainbow=self.is_rainbow,
-            is_reversal=self.is_reversal
+            is_reversal=self.is_reversal,
+            is_ace_spec=self.is_ace_spec,
+            is_basic_rainbow=self.is_basic_rainbow,
+            is_stage2_double_rainbow=self.is_stage2_double_rainbow,
+            is_evo_triple_colorless=self.is_evo_triple_colorless,
+            prize_reduction=self.prize_reduction,
+            on_attach_draw=self.on_attach_draw
         )
 
 
@@ -1062,6 +1389,12 @@ class CardFactory:
                     "multi_target_count": atk.get("multi_target_count", 0),
                     "bonus_vs_tera": atk.get("bonus_vs_tera", 0),
                     "coin_flip_bonus": atk.get("coin_flip_bonus", 0),
+                    "coin_flip_streak_bonus": atk.get("coin_flip_streak_bonus", 0),
+                    "moved_to_active_bonus": atk.get("moved_to_active_bonus", 0),
+                    "cannot_attack_next_turn": atk.get("cannot_attack_next_turn", False),
+                    "item_lock": atk.get("item_lock", False),
+                    "heal_amount": atk.get("heal_amount", 0),
+                    "self_damage": atk.get("self_damage", 0),
                     "bounce_self": atk.get("bounce_self", False),
                     "bonus_damage_per_benched_opp": atk.get("bonus_damage_per_benched_opp", 0)
                 })
@@ -1099,7 +1432,8 @@ class CardFactory:
                 tool_condition=card_info.get("tool_condition"),
                 tool_target=card_info.get("tool_target"),
                 prevents_conditions=card_info.get("prevents_conditions", False),
-                tool_prize_reduction=card_info.get("tool_prize_reduction", 0)
+                tool_prize_reduction=card_info.get("tool_prize_reduction", 0),
+                tool_retreat_reduction=card_info.get("tool_retreat_reduction", 0)
             )
 
         elif card_type == "Energy":
@@ -1119,7 +1453,13 @@ class CardFactory:
                 on_attach_switch=card_info.get("on_attach_switch", False),
                 effect_protection=card_info.get("effect_protection", False),
                 is_rainbow=card_info.get("is_rainbow", False),
-                is_reversal=card_info.get("is_reversal", False)
+                is_reversal=card_info.get("is_reversal", False),
+                is_ace_spec=card_info.get("is_ace_spec", False),
+                is_basic_rainbow=card_info.get("is_basic_rainbow", False),
+                is_stage2_double_rainbow=card_info.get("is_stage2_double_rainbow", False),
+                is_evo_triple_colorless=card_info.get("is_evo_triple_colorless", False),
+                prize_reduction=card_info.get("prize_reduction", 0),
+                on_attach_draw=card_info.get("on_attach_draw", 0)
             )
 
         else:
@@ -1196,7 +1536,7 @@ class Player:
             card = self.hand[i]
             if isinstance(card, PokemonCard) and card.stage == "Basic":
                 # Do not blindly bench on-bench-play trigger Pokémon during setup if we want their trigger on Turn 1
-                if card.ability and card.ability.get("type") == "on_bench_play":
+                if card.ability and card.ability.get("type") in ("on_bench", "on_bench_play"):
                     continue
                 benched = self.hand.pop(i)
                 benched.turn_played = -1
@@ -1229,6 +1569,8 @@ class GameState:
         self.stadium_played_this_turn = False
         self.stadium_ability_used_this_turn = False
         self.attacks_used_this_turn = 0
+        self.item_locked_turn = -1  # Set by Budew Itchy Pollen to block Items on opponent's next turn
+        self.kieran_bonus_this_turn = False  # Set by Kieran (+30 damage vs opponent's Active Pokémon ex)
         self.mulligans = [0, 0]
         self.game_over = False
         self.winner = None
@@ -1432,6 +1774,14 @@ class GameState:
         active_p.turns_taken += 1
         # Clear active_p's KO flag now that their turn is over (preserving opponent's KO flag for their upcoming turn!)
         active_p.pokemon_ko_last_turn = False
+        # Discard Ignition Energy at the end of turn & clear moved_to_active_this_turn
+        for p in ([active_p.active_pokemon] + active_p.bench):
+            if p:
+                p.moved_to_active_this_turn = False
+                ign = [e for e in p.attached_energy if getattr(e, 'is_evo_triple_colorless', False)]
+                for e in ign:
+                    p.attached_energy.remove(e)
+                    active_p.discard_pile.append(e)
 
         self.pokemon_checkup(verbose)
         if self.game_over:
@@ -1445,6 +1795,7 @@ class GameState:
         self.stadium_played_this_turn = False
         self.stadium_ability_used_this_turn = False
         self.attacks_used_this_turn = 0
+        self.kieran_bonus_this_turn = False
 
         next_player = self.get_active_player()
 
@@ -1465,7 +1816,9 @@ class GameState:
             print(f"{next_player.name} drew a card.")
 
     def trigger_on_evolve_ability(self, evolved_card: PokemonCard, player: Player, verbose: bool = True):
-        """Executes on-evolve triggered abilities (Infernal Reign, Jewel Hunt, Psychic Draw)."""
+        """Executes on-evolve triggered abilities (Infernal Reign, Jewel Hunt / Jewel Seeker, Psychic Draw)."""
+        if not evolved_card.is_ability_active(self):
+            return
         ab_name = evolved_card.ability.get("name") if evolved_card.ability else None
 
         if ab_name == "Infernal Reign":
@@ -1486,7 +1839,7 @@ class GameState:
                     print(f"  Infernal Reign attached Fire Energy to {target.name}.")
             player.shuffle_deck()
 
-        elif ab_name == "Jewel Hunt":
+        elif ab_name in ("Jewel Hunt", "Jewel Seeker"):
             has_tera = any(p and p.is_tera for p in ([player.active_pokemon] + player.bench))
             if has_tera:
                 found_count = 0
@@ -1498,7 +1851,7 @@ class GameState:
                         player.hand.append(player.deck.pop(i))
                         found_count += 1
                         if verbose:
-                            print(f"  Jewel Hunt found Trainer: {c.name}.")
+                            print(f"  {ab_name} found Trainer: {c.name}.")
                 player.shuffle_deck()
 
         elif ab_name == "Psychic Draw":
@@ -1508,7 +1861,9 @@ class GameState:
                 print(f"  Psychic Draw ({evolved_card.name}) drew {len(drawn)} card(s).")
 
     def trigger_on_bench_play_ability(self, played_card: PokemonCard, player: Player, verbose: bool = True):
-        """Executes abilities triggered when a Basic Pokémon is played from hand onto the Bench (Meowth ex)."""
+        """Executes abilities triggered when a Basic Pokémon is played from hand onto the Bench (Meowth ex, Mega Rayquaza ex)."""
+        if not played_card.is_ability_active(self):
+            return
         ab_name = played_card.ability.get("name") if played_card.ability else None
         if ab_name == "Last-Ditch Catch":
             for i, c in enumerate(player.deck):
@@ -1519,6 +1874,21 @@ class GameState:
                         print(f"  Last-Ditch Catch searched Supporter: {found.name}.")
                     break
             player.shuffle_deck()
+        elif ab_name == "Ruler's Roar":
+            # Look at top 4 cards of deck, attach 1 Basic Energy found to Mega Rayquaza ex, put rest on bottom
+            top_4 = [player.deck.pop(0) for _ in range(min(4, len(player.deck)))]
+            attached_e = None
+            remaining = []
+            for c in top_4:
+                if attached_e is None and isinstance(c, EnergyCard) and not getattr(c, 'is_special', False):
+                    attached_e = c
+                    played_card.attached_energy.append(c)
+                    if verbose:
+                        print(f"  Ruler's Roar attached {c.name} to {played_card.name}!")
+                else:
+                    remaining.append(c)
+            random.shuffle(remaining)
+            player.deck.extend(remaining)
 
     def get_legal_moves(self) -> list:
         if self.game_over:
@@ -1554,6 +1924,8 @@ class GameState:
 
             elif isinstance(card, TrainerCard):
                 if card.trainer_type == TrainerType.ITEM:
+                    if self.item_locked_turn == self.turn_number:
+                        continue
                     if card.name == "Counter Catcher":
                         if opponent.bench and len(player.prize_cards) > len(opponent.prize_cards):
                             moves.append(('play_item', i))
@@ -1595,12 +1967,27 @@ class GameState:
                         )
                         if has_rec:
                             moves.append(('play_item', i))
+                    elif card.name == "Sacred Ash":
+                        if any(isinstance(c, PokemonCard) for c in player.discard_pile):
+                            moves.append(('play_item', i))
+                    elif card.name == "Energy Retrieval":
+                        if any(isinstance(c, EnergyCard) and not getattr(c, 'is_special', False) for c in player.discard_pile):
+                            moves.append(('play_item', i))
+                    elif card.name == "Energy Switch":
+                        has_bench_e = any(b and any(not getattr(e, 'is_special', False) for e in b.attached_energy) for b in player.bench)
+                        if player.active_pokemon and has_bench_e:
+                            moves.append(('play_item', i))
                     elif card.name == "Wondrous Patch":
                         has_psy_e = any(isinstance(c, EnergyCard) and c.energy_type == EnergyType.PSYCHIC and not getattr(c, 'is_special', False) for c in player.discard_pile)
                         has_psy_bench = any(b and b.element == EnergyType.PSYCHIC for b in player.bench)
                         if has_psy_e and has_psy_bench:
                             moves.append(('play_item', i))
-                    elif card.name in ("Master Ball", "Electric Generator", "Bug Catching Set", "Dusk Ball"):
+                    elif card.name == "N's PP Up":
+                        has_be = any(isinstance(c, EnergyCard) and not getattr(c, 'is_special', False) for c in player.discard_pile)
+                        has_n_bench = any(b and (b.tag == "N" or b.name.startswith("N's ")) for b in player.bench)
+                        if has_be and has_n_bench:
+                            moves.append(('play_item', i))
+                    elif card.name in ("Master Ball", "Electric Generator", "Bug Catching Set", "Dusk Ball", "Poké Pad", "Mega Signal", "Brilliant Blender", "Pokégear 3.0"):
                         if len(player.deck) > 0:
                             moves.append(('play_item', i))
                     else:
@@ -1617,7 +2004,8 @@ class GameState:
                         moves.append(('play_stadium', i))
 
                 elif card.trainer_type == TrainerType.SUPPORTER:
-                    if not self.supporter_played_this_turn and not is_p1_turn_1:
+                    can_play_supp = (not self.supporter_played_this_turn) and (not is_p1_turn_1 or card.name == "Carmine")
+                    if can_play_supp:
                         if card.name == "Boss's Orders":
                             if opponent.bench:
                                 moves.append(('play_supporter', i))
@@ -1634,7 +2022,7 @@ class GameState:
                             )
                             if has_rec:
                                 moves.append(('play_supporter', i))
-                        elif card.name in ("Crispin", "Arven", "Cyrano", "Ciphermaniac's Codebreaking"):
+                        elif card.name in ("Crispin", "Arven", "Cyrano", "Ciphermaniac's Codebreaking", "Hilda", "Dawn", "Brock's Scouting", "Colress's Tenacity"):
                             if len(player.deck) > 0:
                                 moves.append(('play_supporter', i))
                         else:
@@ -1667,7 +2055,7 @@ class GameState:
         # --- In-Play Pokémon Activated Abilities ---
         in_play = [player.active_pokemon] + player.bench
         for target_idx, p in enumerate(in_play):
-            if p and p.ability and p.ability.get("type") == "activated":
+            if p and p.is_ability_active(self) and p.ability.get("type") == "activated":
                 ab_name = p.ability.get("name")
 
                 if ab_name == "Psychic Embrace":
@@ -1678,9 +2066,24 @@ class GameState:
                                 moves.append(('use_pokemon_ability', target_idx, ab_name, attach_idx))
 
                 elif not p.ability_used_this_turn:
-                    if ab_name == "Teal Dance":
+                    if ab_name in ("Teal Dance", "Ripening Charge"):
                         has_grass = any(isinstance(c, EnergyCard) and c.energy_type == EnergyType.GRASS and not getattr(c, 'is_special', False) for c in player.hand)
                         if has_grass:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Boom Boom Groove":
+                        active_has_fl = (
+                            player.active_pokemon
+                            and player.active_pokemon.is_ability_active(self)
+                            and player.active_pokemon.ability.get("name") == "Festival Lead"
+                        )
+                        if active_has_fl and len(player.deck) > 0:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Seething Spirit":
+                        has_be = any(isinstance(c, EnergyCard) and not getattr(c, 'is_special', False) for c in player.discard_pile)
+                        if has_be:
+                            moves.append(('use_pokemon_ability', target_idx, ab_name))
+                    elif ab_name == "Fan Call":
+                        if player.turns_taken == 0 and len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Tandem Unit":
                         if len(player.bench) < max_bench and len(player.deck) > 0:
@@ -1713,7 +2116,7 @@ class GameState:
                         if player.pokemon_ko_last_turn and len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     elif ab_name == "Adrena-Brain":
-                        has_dark_e = any(e.energy_type == EnergyType.DARKNESS or getattr(e, 'is_rainbow', False) for e in p.attached_energy)
+                        has_dark_e = any(e.energy_type == EnergyType.DARKNESS or getattr(e, 'is_rainbow', False) or (getattr(e, 'is_basic_rainbow', False) and p.stage == "Basic") for e in p.attached_energy)
                         has_friendly_dmg = any(t and t.damage_counters >= 10 for t in in_play)
                         if has_dark_e and has_friendly_dmg:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
@@ -1725,21 +2128,23 @@ class GameState:
                         if len(player.deck) > 0:
                             moves.append(('use_pokemon_ability', target_idx, ab_name))
                     else:
-                        moves.append(('use_pokemon_ability', target_idx, ab_name))
+                        # Generic activated ability guard (prevent infinite no-op calls on unimplemented standard abilities)
+                        pass
 
         # --- Active Pokémon Actions ---
         active_p = player.active_pokemon
         if active_p:
             is_locked = active_p.is_asleep() or active_p.is_paralyzed()
+            can_attack_turn = (active_p.cannot_attack_turn != self.turn_number)
 
-            if not is_p1_turn_1 and not is_locked:
+            if not is_p1_turn_1 and not is_locked and can_attack_turn:
                 for i, attack in enumerate(active_p.attacks):
                     if active_p.can_afford(attack['cost'], self, player, attack['name']):
                         moves.append(('attack', i))
 
-            # Retreat (blocked by Sleep and Paralysis; respects Metal Bridge & Latias ex Skyliner)
+            # Retreat (blocked by Sleep and Paralysis; respects Metal Bridge, Latias ex Skyliner & Air Balloon)
             if not is_locked:
-                eff_cost = active_p.get_effective_retreat_cost(player)
+                eff_cost = active_p.get_effective_retreat_cost(player, self)
                 retreat_cost_req = [EnergyType.COLORLESS] * eff_cost
                 if len(player.bench) > 0 and not self.retreated_this_turn and (eff_cost == 0 or active_p.can_afford(retreat_cost_req)):
                     for bench_idx in range(len(player.bench)):
@@ -1760,7 +2165,7 @@ class GameState:
             player.bench.append(pokemon_card)
             if verbose:
                 print(f"{player.name} played {pokemon_card.name} to the bench.")
-            if pokemon_card.ability and pokemon_card.ability.get("type") == "on_bench_play":
+            if pokemon_card.ability and pokemon_card.ability.get("type") in ("on_bench", "on_bench_play"):
                 self.trigger_on_bench_play_ability(pokemon_card, player, verbose)
             return False
 
@@ -1865,6 +2270,59 @@ class GameState:
                             print(f"  Teal Dance attached {grass_energy.name} to {target.name} and drew {len(drawn)} card.")
                         break
 
+            elif ab_name == "Ripening Charge":
+                # Hydrapple ex: attach Basic Grass Energy from hand to 1 of your Pokémon & heal 30 damage from it
+                for i, c in enumerate(player.hand):
+                    if isinstance(c, EnergyCard) and c.energy_type == EnergyType.GRASS and not getattr(c, 'is_special', False):
+                        grass_energy = player.hand.pop(i)
+                        all_mine = [p for p in ([player.active_pokemon] + player.bench) if p]
+                        attach_tgt = max(all_mine, key=lambda p: (1 if p.name == "Hydrapple ex" else 0, 1 if p is player.active_pokemon else 0, p.damage_counters))
+                        attach_tgt.attached_energy.append(grass_energy)
+                        attach_tgt.damage_counters = max(0, attach_tgt.damage_counters - 30)
+                        if verbose:
+                            print(f"  Ripening Charge attached Grass Energy to {attach_tgt.name} and healed 30 damage!")
+                        break
+
+            elif ab_name == "Boom Boom Groove":
+                # Thwackey: search deck for any 1 card (prioritize Festival Grounds / Boss's Orders / Grass Energy / Dipplin)
+                if player.deck:
+                    pick_i = 0
+                    for idx, c in enumerate(player.deck):
+                        if c.name in ("Festival Grounds", "Boss's Orders", "Dipplin", "Grass Energy", "Prime Catcher", "Neutralization Zone"):
+                            pick_i = idx
+                            break
+                    found = player.deck.pop(pick_i)
+                    player.hand.append(found)
+                    player.shuffle_deck()
+                    if verbose:
+                        print(f"  Boom Boom Groove searched {found.name} into hand.")
+
+            elif ab_name == "Seething Spirit":
+                # Blaziken ex: attach 1 Basic Energy from discard pile to 1 of your Pokémon
+                for i, c in enumerate(player.discard_pile):
+                    if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False):
+                        e = player.discard_pile.pop(i)
+                        all_mine = [p for p in ([player.active_pokemon] + player.bench) if p]
+                        attach_tgt = max(all_mine, key=lambda p: (1 if p.is_rule_box else 0, 1 if p is player.active_pokemon else 0, -len(p.attached_energy)))
+                        attach_tgt.attached_energy.append(e)
+                        if verbose:
+                            print(f"  Seething Spirit attached {e.name} from discard to {attach_tgt.name}!")
+                        break
+
+            elif ab_name == "Fan Call":
+                # Fan Rotom: on first turn, search up to 3 Colorless Pokémon with <=100 HP into hand
+                taken = 0
+                for i in range(len(player.deck) - 1, -1, -1):
+                    if taken >= 3:
+                        break
+                    c = player.deck[i]
+                    if isinstance(c, PokemonCard) and c.element == EnergyType.COLORLESS and c.max_hp <= 100:
+                        player.hand.append(player.deck.pop(i))
+                        taken += 1
+                player.shuffle_deck()
+                if verbose and taken:
+                    print(f"  Fan Call searched {taken} Colorless Pokémon (<=100 HP) into hand.")
+
             elif ab_name in ("Refinement", "Trade"):
                 if player.hand:
                     TrainerCard._discard_lowest_value(player, 1)
@@ -1915,7 +2373,12 @@ class GameState:
 
             elif ab_name == "Cursed Blast":
                 blast_dmg = 130 if target.name == "Dusknoir" else 50
-                opp_targets = [p for p in ([opponent.active_pokemon] + opponent.bench) if p and not p.has_mist_energy()]
+                battle_cage = (self.active_stadium and self.active_stadium.name == "Battle Cage")
+                # Battle Cage prevents damage counters from being placed on Benched Pokémon!
+                opp_targets = [
+                    p for p in ([opponent.active_pokemon] + ([] if battle_cage else opponent.bench))
+                    if p and not p.has_mist_energy()
+                ]
                 if opp_targets:
                     # Target a Pokémon that this blast can KO (preferring highest prize yield), else Active
                     ko_targets = [p for p in opp_targets if (p.get_effective_max_hp() - p.damage_counters) <= blast_dmg]
@@ -1961,7 +2424,9 @@ class GameState:
                         swapped = player.bench.pop(i)
                         player.bench.append(player.active_pokemon)
                         player.active_pokemon.clear_special_conditions()
+                        player.active_pokemon.cannot_attack_turn = -1
                         player.active_pokemon = swapped
+                        player.active_pokemon.moved_to_active_this_turn = True
                         player.active_pokemon.add_special_condition(SpecialCondition.POISONED, poison_dmg=10, turn_applied=self.turn_number, verbose=verbose, game_state=self)
                         if verbose:
                             print(f"  Subjugating Chains switched {swapped.name} to Active and Poisoned it!")
@@ -1974,11 +2439,12 @@ class GameState:
 
             elif ab_name == "Adrena-Brain":
                 in_play = [player.active_pokemon] + player.bench
+                battle_cage = (self.active_stadium and self.active_stadium.name == "Battle Cage")
                 for friendly in in_play:
                     if friendly and friendly.damage_counters >= 10:
                         moved = min(30, friendly.damage_counters)
                         friendly.damage_counters -= moved
-                        opp_targets = [p for p in ([opponent.active_pokemon] + opponent.bench) if p]
+                        opp_targets = [p for p in ([opponent.active_pokemon] + ([] if battle_cage else opponent.bench)) if p]
                         if opp_targets:
                             ko_cands = [p for p in opp_targets if (p.get_effective_max_hp() - p.damage_counters) <= moved]
                             opp_target = ko_cands[0] if ko_cands else (opponent.active_pokemon or opp_targets[0])
@@ -2052,9 +2518,16 @@ class GameState:
                     swapped = player.bench.pop(target_idx - 1)
                     player.bench.append(player.active_pokemon)
                     player.active_pokemon.clear_special_conditions()
+                    player.active_pokemon.cannot_attack_turn = -1
                     player.active_pokemon = swapped
+                    player.active_pokemon.moved_to_active_this_turn = True
                     if verbose:
                         print(f"  Jet Energy triggered! {swapped.name} switched to the Active Spot.")
+
+            if getattr(energy_card, 'on_attach_draw', 0) > 0:
+                drawn = player.draw_cards(energy_card.on_attach_draw)
+                if verbose:
+                    print(f"  {energy_card.name} triggered! {player.name} drew {len(drawn)} cards.")
 
             self.energy_attached_this_turn = True
             if verbose:
@@ -2063,7 +2536,7 @@ class GameState:
 
         elif action_type == 'retreat':
             bench_idx_to_promote = move[1]
-            cost = player.active_pokemon.get_effective_retreat_cost(player)
+            cost = player.active_pokemon.get_effective_retreat_cost(player, self)
             if verbose:
                 print(f"{player.name} retreats {player.active_pokemon.name} (Cost: {cost} energy).")
 
@@ -2076,8 +2549,10 @@ class GameState:
 
             promoted_pokemon = player.bench[bench_idx_to_promote]
             player.active_pokemon.clear_special_conditions()
+            player.active_pokemon.cannot_attack_turn = -1
             player.bench[bench_idx_to_promote] = player.active_pokemon
             player.active_pokemon = promoted_pokemon
+            player.active_pokemon.moved_to_active_this_turn = True
             self.retreated_this_turn = True
             if verbose:
                 print(f"{promoted_pokemon.name} is now Active.")
@@ -2213,6 +2688,36 @@ class GameState:
         elif scaling_type == "opp_discard_basic_energy":
             opp_be = sum(1 for c in opponent.discard_pile if isinstance(c, EnergyCard) and not getattr(c, 'is_special', False))
             base_damage = chosen_attack.get("scaling_multiplier", 30) * opp_be
+        elif scaling_type == "fire_lightning_in_play":
+            # Mega Rayquaza ex: Storm Emerald — 50x each Fire and Lightning Energy attached to all of your Pokémon
+            in_play = [player.active_pokemon] + player.bench
+            fl_count = sum(
+                sum(
+                    1 for e in p.attached_energy
+                    if e.energy_type in (EnergyType.FIRE, EnergyType.LIGHTNING)
+                    or getattr(e, 'is_rainbow', False)
+                    or (getattr(e, 'is_basic_rainbow', False) and p.stage == "Basic")
+                )
+                for p in in_play if p
+            )
+            base_damage = chosen_attack.get("scaling_multiplier", 50) * fl_count
+        elif scaling_type == "grass_energy_in_play":
+            # Hydrapple ex: Syrup Storm — 30 + 30x each Grass Energy attached to all of your Pokémon
+            in_play = [player.active_pokemon] + player.bench
+            g_count = sum(
+                sum(
+                    1 for e in p.attached_energy
+                    if e.energy_type == EnergyType.GRASS
+                    or getattr(e, 'is_rainbow', False)
+                    or (getattr(e, 'is_basic_rainbow', False) and p.stage == "Basic")
+                )
+                for p in in_play if p
+            )
+            base_damage = base_damage + chosen_attack.get("scaling_multiplier", 30) * g_count
+
+        # Mega Lopunny ex: Gale Thrust (+170 if moved from Bench to Active this turn!)
+        if chosen_attack.get("moved_to_active_bonus", 0) > 0 and attacker.moved_to_active_this_turn:
+            base_damage += chosen_attack["moved_to_active_bonus"]
 
         # Extra energy bonus (Mega Excadrill ex: Maximum Drilling)
         e_thresh = chosen_attack.get("extra_energy_threshold", 0)
@@ -2227,9 +2732,11 @@ class GameState:
         if chosen_attack.get("bonus_damage_per_benched_opp", 0) > 0:
             base_damage += chosen_attack["bonus_damage_per_benched_opp"] * len(opponent.bench)
 
-        # Coin-flip expectation for estimates (Mega Kangaskhan ex Rapid-Fire Combo: E[heads] = 1 -> +50)
-        if chosen_attack.get("coin_flip_bonus", 0) > 0:
-            base_damage += chosen_attack["coin_flip_bonus"]
+        # Coin-flip expectation for estimates (Mega Kangaskhan ex Rapid-Fire Combo: E[heads] = 1 -> +50; single flip: +bonus/2)
+        if chosen_attack.get("coin_flip_streak_bonus", 0) > 0:
+            base_damage += chosen_attack["coin_flip_streak_bonus"]
+        elif chosen_attack.get("coin_flip_bonus", 0) > 0:
+            base_damage += chosen_attack["coin_flip_bonus"] // 2
 
         # Damage-counter placement (e.g. Alakazam Powerful Hand) ignores Weakness, Resistance, and damage-blocking abilities
         if is_damage_counters:
@@ -2244,6 +2751,10 @@ class GameState:
             if getattr(e, 'damage_modifier', 0) != 0 and damage > 0:
                 damage = max(0, damage + e.damage_modifier)
 
+        # Kieran Supporter boost (+30 damage vs opponent's Active Pokémon ex)
+        if self.kieran_bonus_this_turn and defender.is_rule_box and damage > 0:
+            damage += 30
+
         # Pokémon Tool Damage Boost (Maximum Belt +50 vs ex)
         if attacker.attached_tool and attacker.attached_tool.tool_damage_boost > 0 and damage > 0:
             if not attacker.attached_tool.tool_target or (attacker.attached_tool.tool_target == "ex" and defender.is_rule_box):
@@ -2252,7 +2763,7 @@ class GameState:
         # Weakness (including Lillie's Clefairy ex Fairy Zone: Opponent's Dragon Pokémon become Weak to Psychic ×2!)
         effective_weakness = defender.weakness
         has_fairy_zone = any(
-            p and p.ability and p.ability.get("name") == "Fairy Zone"
+            p and p.is_ability_active(self) and p.ability.get("name") == "Fairy Zone"
             for p in ([player.active_pokemon] + player.bench)
         )
         if has_fairy_zone and defender.element == EnergyType.DRAGON:
@@ -2265,26 +2776,26 @@ class GameState:
         if not shred and defender.resistance and defender.resistance == attacker.element and damage > 0:
             damage = max(0, damage - 30)
 
-        # Defensive Abilities & Stadiums (bypassed if attack has shred=True like Demolish / Superb Scissors)
+        # Defensive Abilities & Stadiums (bypassed if attack has shred=True like Demolish / Superb Scissors / Spiky Hopper)
         if not shred and damage > 0:
-            # Neutral Center Stadium ACE SPEC
-            if self.active_stadium and self.active_stadium.name == "Neutral Center":
+            # Neutralization Zone / Neutral Center Stadium ACE SPEC
+            if self.active_stadium and self.active_stadium.name in ("Neutralization Zone", "Neutral Center"):
                 if attacker.is_rule_box and not defender.is_rule_box:
                     return 0
 
-            def_ab = defender.ability.get("name") if defender.ability else None
+            def_ab = defender.ability.get("name") if defender.is_ability_active(self) else None
             # Crustle: Mysterious Rock Inn (blocks all damage from Pokémon ex)
             if def_ab == "Mysterious Rock Inn" and attacker.is_rule_box:
                 return 0
             # Cornerstone Mask Ogerpon ex: Cornerstone Stance (blocks all damage from Pokémon with an Ability)
-            if def_ab == "Cornerstone Stance" and attacker.has_ability():
+            if def_ab == "Cornerstone Stance" and attacker.has_ability(self):
                 return 0
             # Milotic ex: Sparkling Scales (blocks all damage & effects from Tera Pokémon)
             if def_ab == "Sparkling Scales" and attacker.is_tera:
                 return 0
-            # Bouffalant: Curly Wall (-60 damage to Basic Colorless if 2+ Bouffalant in play)
+            # Bouffalant: Curly Wall (-60 damage to Basic Colorless if 2+ Bouffalant in play; disabled by Team Rocket's Watchtower)
             opp_in_play = [opponent.active_pokemon] + opponent.bench
-            bouff_count = sum(1 for p in opp_in_play if p and p.ability and p.ability.get("name") == "Curly Wall")
+            bouff_count = sum(1 for p in opp_in_play if p and p.is_ability_active(self) and p.ability.get("name") == "Curly Wall")
             if bouff_count >= 2 and defender.stage == "Basic" and defender.element == EnergyType.COLORLESS:
                 damage = max(0, damage - 60)
 
@@ -2331,15 +2842,26 @@ class GameState:
         mill_count = chosen_attack.get('mill_count', 0)
         multi_target = chosen_attack.get('multi_target_count', 0)
         coin_flip_bonus = chosen_attack.get('coin_flip_bonus', 0)
+        coin_flip_streak_bonus = chosen_attack.get('coin_flip_streak_bonus', 0)
         bounce_self = chosen_attack.get('bounce_self', False)
         is_damage_counters = chosen_attack.get('is_damage_counters', False)
+        heal_amount = chosen_attack.get('heal_amount', 0)
+        self_damage = chosen_attack.get('self_damage', 0)
+        item_lock = chosen_attack.get('item_lock', False)
+        cannot_attack_next = chosen_attack.get('cannot_attack_next_turn', False)
 
-        # Compute base damage (and execute side-effect discards cleanly)
-        if coin_flip_bonus > 0:
-            # Mega Kangaskhan ex: actual coin flips instead of average estimate
+        # Compute base damage (and execute coin flips cleanly)
+        if coin_flip_streak_bonus > 0:
+            # Mega Kangaskhan ex Rapid-Fire Combo: flip until tails (+50 per heads)
             heads = 0
             while random.random() < 0.5 and heads < 10:
                 heads += 1
+            adj_attack = dict(chosen_attack)
+            adj_attack["coin_flip_streak_bonus"] = 0
+            adj_attack["damage"] = chosen_attack.get("damage", 0) + heads * coin_flip_streak_bonus
+            damage = self.estimate_attack_damage(attacker, defender, adj_attack, player, opponent, _recurse=False)
+        elif coin_flip_bonus > 0:
+            heads = 1 if random.random() < 0.5 else 0
             adj_attack = dict(chosen_attack)
             adj_attack["coin_flip_bonus"] = 0
             adj_attack["damage"] = chosen_attack.get("damage", 0) + heads * coin_flip_bonus
@@ -2409,12 +2931,18 @@ class GameState:
         # Bench spread damage (e.g. Dragapult ex Phantom Dive 60 damage counters / Flamebody Cannon 90)
         if bench_damage > 0 and opponent.bench:
             is_phantom_dive = (chosen_attack.get("name") == "Phantom Dive")
-            # Phantom Dive places damage counters (blocked by Mist Energy, bypasses Tera bench damage immunity);
-            # Flamebody Cannon / Torrential Pump deal attack damage (blocked by Tera bench immunity)
-            eligible_bench = [
-                b for b in opponent.bench
-                if (not b.has_mist_energy() if is_phantom_dive else not b.is_tera)
-            ]
+            battle_cage = (self.active_stadium and self.active_stadium.name == "Battle Cage")
+            # Phantom Dive places damage counters (blocked by Mist Energy & Battle Cage, bypasses Tera bench damage immunity);
+            # Flamebody Cannon / Torrential Pump deal attack damage (blocked by Tera bench immunity, bypasses Battle Cage)
+            if is_phantom_dive and battle_cage:
+                eligible_bench = []
+                if verbose:
+                    print("  Battle Cage prevented Phantom Dive's bench damage counters!")
+            else:
+                eligible_bench = [
+                    b for b in opponent.bench
+                    if (not b.has_mist_energy() if is_phantom_dive else not b.is_tera)
+                ]
             if eligible_bench:
                 target_bench = min(eligible_bench, key=lambda b: (b.get_effective_max_hp() - b.damage_counters))
                 target_bench.apply_damage(bench_damage, verbose)
@@ -2444,10 +2972,39 @@ class GameState:
             for _ in range(min(mill_count, len(opponent.deck))):
                 opponent.discard_pile.append(opponent.deck.pop(0))
 
+        # Azurill Bouncy-Bounce Charge: search deck for an Energy and attach to a Benched Pokémon
+        if chosen_attack.get("effect") == "accelerate_deck_energy_bench" and player.bench:
+            for i, c in enumerate(player.deck):
+                if isinstance(c, EnergyCard):
+                    e = player.deck.pop(i)
+                    tgt = max(player.bench, key=lambda b: (1 if b.is_rule_box else 0, -len(b.attached_energy)))
+                    tgt.attached_energy.append(e)
+                    if verbose:
+                        print(f"  Bouncy-Bounce Charge attached {e.name} from deck to benched {tgt.name}!")
+                    break
+            player.shuffle_deck()
+
+        # Heal attacker / Self-damage recoil
+        if heal_amount > 0:
+            attacker.damage_counters = max(0, attacker.damage_counters - heal_amount)
+        if self_damage > 0:
+            attacker.apply_damage(self_damage, verbose)
+
+        # Budew Itchy Pollen: lock opponent out of playing Item cards on their next turn
+        if item_lock:
+            self.item_locked_turn = self.turn_number + 1
+            if verbose:
+                print(f"  {chosen_attack['name']} locked {opponent.name} out of playing Item cards next turn!")
+
+        # Cannot attack next turn (e.g. N's Zekrom Rampaging Thunder, Blaziken ex Smolder-sault)
+        if cannot_attack_next:
+            attacker.cannot_attack_turn = self.turn_number + 2
+
         # Bounce self to hand (e.g. Meowth ex Tuck Tail)
         if bounce_self and player.bench and not attacker.is_knocked_out():
             bounced = player.active_pokemon
             player.active_pokemon = player.bench.pop(0)
+            player.active_pokemon.moved_to_active_this_turn = True
             if bounced.attached_tool:
                 player.hand.append(bounced.attached_tool)
                 bounced.attached_tool = None
@@ -2455,6 +3012,7 @@ class GameState:
             bounced.attached_energy = []
             bounced.damage_counters = 0
             bounced.clear_special_conditions()
+            bounced.cannot_attack_turn = -1
             player.hand.append(bounced)
 
         # Resolve all knockouts simultaneously
@@ -2473,7 +3031,7 @@ class GameState:
                 if verbose:
                     print(f"{defeated.name}{rule_box_str} was knocked out!")
 
-                # Lillie's Pearl: -1 Prize card if attached to a Lillie's Pokémon KO'd by opponent's attack damage
+                # Lillie's Pearl & Legacy Energy: -1 Prize card when KO'd by opponent's attack damage
                 prize_reduction = 0
                 if (
                     from_attack_damage
@@ -2481,9 +3039,13 @@ class GameState:
                     and getattr(defeated.attached_tool, 'tool_prize_reduction', 0) > 0
                     and (defeated.tag == "Lillie" or "Lillie's" in defeated.name)
                 ):
-                    prize_reduction = defeated.attached_tool.tool_prize_reduction
+                    prize_reduction += defeated.attached_tool.tool_prize_reduction
                     if verbose:
-                        print(f"  Lillie's Pearl reduced Prize cards taken by {prize_reduction}!")
+                        print(f"  Lillie's Pearl reduced Prize cards taken by {defeated.attached_tool.tool_prize_reduction}!")
+                if from_attack_damage and any(getattr(e, 'prize_reduction', 0) > 0 for e in defeated.attached_energy):
+                    prize_reduction += 1
+                    if verbose:
+                        print("  Legacy Energy reduced Prize cards taken by 1!")
 
                 if defeated.attached_tool:
                     player.discard_pile.append(defeated.attached_tool)
@@ -2517,7 +3079,9 @@ class GameState:
                         and getattr(defeated.attached_tool, 'tool_prize_reduction', 0) > 0
                         and (defeated.tag == "Lillie" or "Lillie's" in defeated.name)
                     ):
-                        prize_reduction = defeated.attached_tool.tool_prize_reduction
+                        prize_reduction += defeated.attached_tool.tool_prize_reduction
+                    if from_attack_damage and any(getattr(e, 'prize_reduction', 0) > 0 for e in defeated.attached_energy):
+                        prize_reduction += 1
 
                     if defeated.attached_tool:
                         player.discard_pile.append(defeated.attached_tool)
@@ -2564,6 +3128,7 @@ class GameState:
                     )
                 )
                 player.active_pokemon = player.bench.pop(best_b_idx)
+                player.active_pokemon.moved_to_active_this_turn = True
                 if verbose:
                     print(f"{player.name} promoted {player.active_pokemon.name} to Active.")
 
@@ -2584,6 +3149,8 @@ class GameState:
         cloned_game.stadium_played_this_turn = self.stadium_played_this_turn
         cloned_game.stadium_ability_used_this_turn = self.stadium_ability_used_this_turn
         cloned_game.attacks_used_this_turn = self.attacks_used_this_turn
+        cloned_game.item_locked_turn = self.item_locked_turn
+        cloned_game.kieran_bonus_this_turn = self.kieran_bonus_this_turn
         cloned_game.mulligans = list(self.mulligans)
         cloned_game.game_over = self.game_over
         if self.winner:
@@ -2719,6 +3286,7 @@ class TurnBasedGreedyAI:
         priority_abilities = {
             "Flip the Script", "Squawk and Seize", "Quick Search", "Tandem Unit",
             "Run Errand", "Coin Bonus", "Recon Directive", "Teal Dance",
+            "Ripening Charge", "Boom Boom Groove", "Seething Spirit", "Fan Call",
             "Metal Maker", "Trade", "Refinement", "Run Away Draw", "Adrena-Brain", "Toxic Powder"
         }
         for move in legal_moves:
@@ -2743,7 +3311,9 @@ class TurnBasedGreedyAI:
             "Precious Trolley", "Buddy-Buddy Poffin", "Nest Ball", "Rare Candy",
             "Ultra Ball", "Master Ball", "Secret Box", "Earthen Vessel",
             "Electric Generator", "Bug Catching Set", "Wondrous Patch",
-            "Night Stretcher", "Super Rod", "Max Rod", "Dusk Ball"
+            "Night Stretcher", "Super Rod", "Max Rod", "Dusk Ball",
+            "Poké Pad", "Mega Signal", "N's PP Up", "Brilliant Blender",
+            "Pokégear 3.0", "Sacred Ash", "Energy Retrieval", "Energy Switch"
         }
         for move in legal_moves:
             if move[0] == 'play_item' and player.hand[move[1]].name in setup_items:
@@ -2820,6 +3390,10 @@ class TurnBasedGreedyAI:
                     sc += 90 if tgt.name in ("Drifloon", "Crustle", "Alakazam") or tgt.is_rule_box else 30
                 elif tool.name == "Maximum Belt":
                     sc += 80 if m[2] == 0 else 20
+                elif tool.name == "Air Balloon":
+                    sc += 75 if tgt.retreat_cost >= 2 else 35
+                elif tool.name == "Counter Gain":
+                    sc += 70 if m[2] == 0 else 30
                 if sc > best_t_score:
                     best_t_score = sc
                     best_t_move = m
@@ -2831,12 +3405,17 @@ class TurnBasedGreedyAI:
             # Prefer non-Boss supporters unless Boss secures a big KO or bypasses a wall
             non_boss = [m for m in supporter_moves if player.hand[m[1]].name != "Boss's Orders"]
             if non_boss:
-                # Prefer Sada / Crispin / Arven / Cyrano / Ciphermaniac / Lillie's Determination / Research / Iono
-                supp_order = ["Professor Sada's Vitality", "Crispin", "Arven", "Cyrano", "Ciphermaniac's Codebreaking", "Lillie's Determination", "Professor's Research", "Lana's Aid", "Iono"]
+                supp_order = [
+                    "Professor Sada's Vitality", "Crispin", "Dawn", "Hilda", "Arven",
+                    "Brock's Scouting", "Colress's Tenacity", "Cyrano", "Ciphermaniac's Codebreaking",
+                    "Lillie's Determination", "Carmine", "Professor's Research", "Lana's Aid",
+                    "Kieran", "Iono", "Judge"
+                ]
                 non_boss.sort(key=lambda m: supp_order.index(player.hand[m[1]].name) if player.hand[m[1]].name in supp_order else 99)
-                # Don't Research away a huge Alakazam hand
                 chosen_s = non_boss[0]
-                if not (player.hand[chosen_s[1]].name == "Professor's Research" and any(p and p.name == "Alakazam" for p in in_play) and len(player.hand) >= 7):
+                chosen_name = player.hand[chosen_s[1]].name
+                # Don't discard/shuffle away a huge Alakazam hand
+                if not (chosen_name in ("Professor's Research", "Carmine", "Judge", "Iono") and any(p and p.name == "Alakazam" for p in in_play) and len(player.hand) >= 7):
                     return chosen_s
             else:
                 return supporter_moves[0]
@@ -2853,29 +3432,35 @@ class TurnBasedGreedyAI:
             if move[0] == 'use_pokemon_ability' and move[2] == "Cursed Blast":
                 return move
 
-        # 10. Evaluate Active Attack vs Smart Retreat (e.g. if walled or Active can't attack)
+        # 10. Evaluate Active Attack vs Smart Retreat (including Mega Lopunny ex Gale Thrust +170 switch-in!)
         best_attack, best_dmg = self._best_attack_move(game_state, legal_moves)
-        if best_attack and best_dmg > 0:
-            return best_attack
 
-        # Try retreating / Switch / Subjugating Chains to a benched Pokémon that CAN deal damage
         if opp.active_pokemon:
             for move in legal_moves:
                 if move[0] == 'retreat':
                     cand = player.bench[move[1]]
-                    if cand.attacks and any(
-                        cand.can_afford(a['cost'], game_state, player, a['name'])
-                        and game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp) > best_dmg
-                        for a in cand.attacks
-                    ):
+                    if cand.attacks:
+                        was_moved = cand.moved_to_active_this_turn
+                        cand.moved_to_active_this_turn = True
+                        cand_best = max(
+                            (game_state.estimate_attack_damage(cand, opp.active_pokemon, a, player, opp)
+                             for a in cand.attacks if cand.can_afford(a['cost'], game_state, player, a['name'])),
+                            default=0
+                        )
+                        cand.moved_to_active_this_turn = was_moved
+                        if cand_best > best_dmg + 40 or (best_dmg == 0 and cand_best > 0):
+                            return move
+            if best_dmg == 0:
+                for move in legal_moves:
+                    if move[0] == 'use_pokemon_ability' and move[2] == "Subjugating Chains":
                         return move
-            for move in legal_moves:
-                if move[0] == 'use_pokemon_ability' and move[2] == "Subjugating Chains":
-                    return move
-            for move in legal_moves:
-                if move[0] == 'play_item' and player.hand[move[1]].name == "Switch":
-                    if any(b.attacks and any(b.can_afford(a['cost'], game_state, player, a['name']) for a in b.attacks) for b in player.bench):
-                        return move
+                for move in legal_moves:
+                    if move[0] == 'play_item' and player.hand[move[1]].name == "Switch":
+                        if any(b.attacks and any(b.can_afford(a['cost'], game_state, player, a['name']) for a in b.attacks) for b in player.bench):
+                            return move
+
+        if best_attack and best_dmg > 0:
+            return best_attack
 
         if best_attack:
             return best_attack
@@ -3235,7 +3820,372 @@ def run_simulation(
     return wins, win_reasons
 
 
+# Legacy pre-April-2026 rotation (G-mark) decks kept for backward compatibility & comparison
+LEGACY_ARCHETYPES = {"Charizard ex", "Gardevoir ex", "Miraidon ex", "Gholdengo ex"}
+
 STANDARD_ARCHETYPES = {
+    # === DECEMBER 2026 STANDARD FORMAT META (H/I/J — LAIC São Paulo, Stuttgart, Las Vegas) ===
+    "Dragapult ex": (
+        ["Dreepy"] * 4 +
+        ["Drakloak"] * 4 +
+        ["Dragapult ex"] * 3 +
+        ["Duskull"] * 2 +
+        ["Dusclops"] * 1 +
+        ["Dusknoir"] * 1 +
+        ["Budew"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["Rare Candy"] * 3 +
+        ["Night Stretcher"] * 2 +
+        ["Switch"] * 1 +
+        ["Counter Gain"] * 2 +
+        ["Air Balloon"] * 1 +
+        ["Battle Cage"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Dawn"] * 2 +
+        ["Hilda"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Fire Energy"] * 4 +
+        ["Psychic Energy"] * 4 +
+        ["Prism Energy"] * 2 +
+        ["Neo Upper Energy"] * 1
+    ),
+    "Dragapult / Blaziken ex": (
+        ["Dreepy"] * 4 +
+        ["Drakloak"] * 4 +
+        ["Dragapult ex"] * 3 +
+        ["Torchic"] * 3 +
+        ["Combusken"] * 1 +
+        ["Blaziken ex"] * 2 +
+        ["Budew"] * 1 +
+        ["Munkidori"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Sparkling Crystal"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 2 +
+        ["Rare Candy"] * 4 +
+        ["Night Stretcher"] * 2 +
+        ["Air Balloon"] * 1 +
+        ["Battle Cage"] * 1 +
+        ["Lillie's Determination"] * 4 +
+        ["Dawn"] * 2 +
+        ["Judge"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Fire Energy"] * 5 +
+        ["Psychic Energy"] * 4 +
+        ["Darkness Energy"] * 2
+    ),
+    "N's Zoroark ex": (
+        ["N's Zorua"] * 4 +
+        ["N's Zoroark ex"] * 4 +
+        ["N's Darumaka"] * 2 +
+        ["N's Darmanitan"] * 2 +
+        ["N's Reshiram"] * 1 +
+        ["N's Zekrom"] * 1 +
+        ["Pecharunt ex"] * 1 +
+        ["Munkidori"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Unfair Stamp"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["N's PP Up"] * 4 +
+        ["Night Stretcher"] * 3 +
+        ["Sacred Ash"] * 1 +
+        ["Air Balloon"] * 1 +
+        ["Battle Cage"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Judge"] * 3 +
+        ["Boss's Orders"] * 2 +
+        ["Kieran"] * 1 +
+        ["Darkness Energy"] * 8 +
+        ["Prism Energy"] * 2
+    ),
+    "Teal Mask / Lillie's Clefairy": (
+        ["Teal Mask Ogerpon ex"] * 4 +
+        ["Lillie's Clefairy ex"] * 3 +
+        ["Mega Kangaskhan ex"] * 2 +
+        ["Meowth ex"] * 2 +
+        ["Bouffalant"] * 2 +
+        ["Latias ex"] * 2 +
+        ["Wellspring Mask Ogerpon ex"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Prime Catcher"] * 1 +
+        ["Area Zero Underdepths"] * 4 +
+        ["Crispin"] * 4 +
+        ["Lillie's Determination"] * 3 +
+        ["Cyrano"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Lillie's Pearl"] * 2 +
+        ["Wondrous Patch"] * 3 +
+        ["Ultra Ball"] * 4 +
+        ["Energy Switch"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Energy Retrieval"] * 1 +
+        ["Grass Energy"] * 5 +
+        ["Psychic Energy"] * 4 +
+        ["Water Energy"] * 2 +
+        ["Prism Energy"] * 2
+    ),
+    "Mega Lopunny ex / Dusknoir": (
+        ["Buneary"] * 4 +
+        ["Mega Lopunny ex"] * 3 +
+        ["Duskull"] * 3 +
+        ["Dusclops"] * 2 +
+        ["Dusknoir"] * 2 +
+        ["Meowth ex"] * 2 +
+        ["Latias ex"] * 2 +
+        ["Fezandipiti ex"] * 1 +
+        ["Prime Catcher"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["Mega Signal"] * 2 +
+        ["Rare Candy"] * 3 +
+        ["Switch"] * 2 +
+        ["Air Balloon"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Battle Cage"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Judge"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Mist Energy"] * 4 +
+        ["Darkness Energy"] * 4
+    ),
+    "Slowking": (
+        ["Slowpoke"] * 4 +
+        ["Slowking"] * 4 +
+        ["Kyurem"] * 2 +
+        ["Conkeldurr"] * 2 +
+        ["Regigigas"] * 1 +
+        ["Latias ex"] * 2 +
+        ["Meowth ex"] * 2 +
+        ["Fezandipiti ex"] * 1 +
+        ["Secret Box"] * 1 +
+        ["Academy at Night"] * 4 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 4 +
+        ["Night Stretcher"] * 3 +
+        ["Air Balloon"] * 1 +
+        ["Lana's Aid"] * 2 +
+        ["Ciphermaniac's Codebreaking"] * 4 +
+        ["Lillie's Determination"] * 3 +
+        ["Boss's Orders"] * 2 +
+        ["Psychic Energy"] * 7 +
+        ["Mist Energy"] * 3
+    ),
+    "Alakazam / Dudunsparce": (
+        ["Abra"] * 4 +
+        ["Kadabra"] * 3 +
+        ["Alakazam"] * 4 +
+        ["Dunsparce"] * 4 +
+        ["Dudunsparce"] * 4 +
+        ["Fezandipiti ex"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 4 +
+        ["Rare Candy"] * 3 +
+        ["Night Stretcher"] * 3 +
+        ["Sacred Ash"] * 1 +
+        ["Air Balloon"] * 2 +
+        ["Battle Cage"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Dawn"] * 3 +
+        ["Boss's Orders"] * 2 +
+        ["Enriching Energy"] * 1 +
+        ["Psychic Energy"] * 7
+    ),
+    "Teal Mask / Hydrapple ex": (
+        ["Applin"] * 4 +
+        ["Dipplin"] * 3 +
+        ["Hydrapple ex"] * 3 +
+        ["Teal Mask Ogerpon ex"] * 4 +
+        ["Latias ex"] * 2 +
+        ["Meowth ex"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Psyduck"] * 1 +
+        ["Prime Catcher"] * 1 +
+        ["Bug Catching Set"] * 4 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Rare Candy"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Air Balloon"] * 1 +
+        ["Area Zero Underdepths"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Dawn"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Grass Energy"] * 13
+    ),
+    "Mega Rayquaza ex": (
+        ["Mega Rayquaza ex"] * 4 +
+        ["Azurill"] * 3 +
+        ["Teal Mask Ogerpon ex"] * 2 +
+        ["Latias ex"] * 2 +
+        ["Meowth ex"] * 2 +
+        ["Bouffalant"] * 2 +
+        ["Fezandipiti ex"] * 1 +
+        ["Prime Catcher"] * 1 +
+        ["Ultra Ball"] * 4 +
+        ["Mega Signal"] * 3 +
+        ["Energy Switch"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Energy Retrieval"] * 2 +
+        ["Air Balloon"] * 1 +
+        ["Area Zero Underdepths"] * 3 +
+        ["Crispin"] * 4 +
+        ["Lillie's Determination"] * 3 +
+        ["Carmine"] * 2 +
+        ["Colress's Tenacity"] * 1 +
+        ["Boss's Orders"] * 2 +
+        ["Fire Energy"] * 5 +
+        ["Lightning Energy"] * 5 +
+        ["Grass Energy"] * 2 +
+        ["Prism Energy"] * 2
+    ),
+    "Mega Excadrill ex / Metang": (
+        ["Drilbur"] * 4 +
+        ["Mega Excadrill ex"] * 3 +
+        ["Beldum"] * 4 +
+        ["Metang"] * 4 +
+        ["Fezandipiti ex"] * 1 +
+        ["Latias ex"] * 1 +
+        ["Meowth ex"] * 1 +
+        ["Precious Trolley"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["Mega Signal"] * 2 +
+        ["Night Stretcher"] * 2 +
+        ["Air Balloon"] * 2 +
+        ["Switch"] * 1 +
+        ["Lillie's Determination"] * 4 +
+        ["Judge"] * 3 +
+        ["Boss's Orders"] * 2 +
+        ["Metal Energy"] * 14
+    ),
+    "Crustle": (
+        ["Dwebble"] * 4 +
+        ["Crustle"] * 4 +
+        ["Teal Mask Ogerpon ex"] * 2 +
+        ["Munkidori"] * 2 +
+        ["Psyduck"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Hero's Cape"] * 1 +
+        ["Bug Catching Set"] * 4 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["Night Stretcher"] * 2 +
+        ["Switch"] * 2 +
+        ["Air Balloon"] * 2 +
+        ["Battle Cage"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Judge"] * 3 +
+        ["Boss's Orders"] * 2 +
+        ["Colress's Tenacity"] * 1 +
+        ["Grass Energy"] * 7 +
+        ["Darkness Energy"] * 2 +
+        ["Prism Energy"] * 3
+    ),
+    "Dipplin / Thwackey (Festival Lead)": (
+        ["Applin"] * 4 +
+        ["Dipplin"] * 4 +
+        ["Grookey"] * 4 +
+        ["Thwackey"] * 4 +
+        ["Munkidori"] * 2 +
+        ["Psyduck"] * 1 +
+        ["Budew"] * 1 +
+        ["Neutralization Zone"] * 1 +
+        ["Festival Grounds"] * 4 +
+        ["Bug Catching Set"] * 4 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Poké Pad"] * 4 +
+        ["Ultra Ball"] * 2 +
+        ["Night Stretcher"] * 3 +
+        ["Sacred Ash"] * 1 +
+        ["Air Balloon"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Lana's Aid"] * 1 +
+        ["Boss's Orders"] * 2 +
+        ["Grass Energy"] * 6 +
+        ["Darkness Energy"] * 2
+    ),
+    "Raging Bolt ex": (
+        ["Raging Bolt ex"] * 4 +
+        ["Teal Mask Ogerpon ex"] * 4 +
+        ["Latias ex"] * 2 +
+        ["Meowth ex"] * 2 +
+        ["Fezandipiti ex"] * 1 +
+        ["Prime Catcher"] * 1 +
+        ["Ultra Ball"] * 4 +
+        ["Energy Retrieval"] * 3 +
+        ["Night Stretcher"] * 3 +
+        ["Energy Switch"] * 2 +
+        ["Pokégear 3.0"] * 2 +
+        ["Switch"] * 2 +
+        ["Area Zero Underdepths"] * 3 +
+        ["Crispin"] * 4 +
+        ["Lillie's Determination"] * 4 +
+        ["Carmine"] * 2 +
+        ["Judge"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Grass Energy"] * 6 +
+        ["Lightning Energy"] * 3 +
+        ["Fighting Energy"] * 3 +
+        ["Prism Energy"] * 1
+    ),
+    "Ceruledge ex": (
+        ["Charcadet"] * 4 +
+        ["Ceruledge ex"] * 4 +
+        ["Meowth ex"] * 2 +
+        ["Latias ex"] * 2 +
+        ["Fezandipiti ex"] * 1 +
+        ["Munkidori"] * 1 +
+        ["Brilliant Blender"] * 1 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["Night Stretcher"] * 3 +
+        ["Sacred Ash"] * 1 +
+        ["Air Balloon"] * 2 +
+        ["Carmine"] * 4 +
+        ["Lillie's Determination"] * 3 +
+        ["Judge"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Fire Energy"] * 15 +
+        ["Darkness Energy"] * 2
+    ),
+    "Terapagos ex": (
+        ["Terapagos ex"] * 4 +
+        ["Hoothoot"] * 4 +
+        ["Noctowl"] * 4 +
+        ["Bouffalant"] * 3 +
+        ["Fan Rotom"] * 2 +
+        ["Latias ex"] * 1 +
+        ["Fezandipiti ex"] * 1 +
+        ["Prime Catcher"] * 1 +
+        ["Area Zero Underdepths"] * 4 +
+        ["Buddy-Buddy Poffin"] * 4 +
+        ["Ultra Ball"] * 4 +
+        ["Poké Pad"] * 3 +
+        ["Night Stretcher"] * 2 +
+        ["Switch"] * 1 +
+        ["Air Balloon"] * 2 +
+        ["Lillie's Determination"] * 4 +
+        ["Dawn"] * 2 +
+        ["Judge"] * 2 +
+        ["Boss's Orders"] * 2 +
+        ["Prism Energy"] * 4 +
+        ["Grass Energy"] * 2 +
+        ["Water Energy"] * 2 +
+        ["Lightning Energy"] * 2
+    ),
+    # === LEGACY PRE-ROTATION (G-MARK) ARCHETYPES (Kept for comparison & regression tests) ===
     "Gardevoir ex": (
         ["Ralts"] * 4 +
         ["Kirlia"] * 4 +
@@ -3260,31 +4210,6 @@ STANDARD_ARCHETYPES = {
         ["Boss's Orders"] * 1 +
         ["Psychic Energy"] * 8 +
         ["Darkness Energy"] * 3
-    ),
-    "Terapagos ex": (
-        ["Terapagos ex"] * 4 +
-        ["Hoothoot"] * 4 +
-        ["Noctowl"] * 4 +
-        ["Bouffalant"] * 2 +
-        ["Latias ex"] * 1 +
-        ["Fezandipiti ex"] * 1 +
-        ["Squawkabilly ex"] * 1 +
-        ["Prime Catcher"] * 1 +
-        ["Area Zero Underdepths"] * 4 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 4 +
-        ["Super Rod"] * 2 +
-        ["Night Stretcher"] * 2 +
-        ["Switch"] * 1 +
-        ["Bravery Charm"] * 2 +
-        ["Professor's Research"] * 4 +
-        ["Iono"] * 3 +
-        ["Boss's Orders"] * 2 +
-        ["Double Turbo Energy"] * 4 +
-        ["Grass Energy"] * 2 +
-        ["Water Energy"] * 2 +
-        ["Lightning Energy"] * 2
     ),
     "Charizard ex": (
         ["Charmander"] * 4 +
@@ -3311,56 +4236,6 @@ STANDARD_ARCHETYPES = {
         ["Professor's Research"] * 2 +
         ["Artazon"] * 1 +
         ["Fire Energy"] * 9
-    ),
-    "Dragapult ex": (
-        ["Dreepy"] * 4 +
-        ["Drakloak"] * 4 +
-        ["Dragapult ex"] * 3 +
-        ["Duskull"] * 2 +
-        ["Dusclops"] * 1 +
-        ["Dusknoir"] * 1 +
-        ["Fezandipiti ex"] * 1 +
-        ["Munkidori"] * 1 +
-        ["Sparkling Crystal"] * 1 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Rare Candy"] * 3 +
-        ["Night Stretcher"] * 2 +
-        ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 2 +
-        ["Earthen Vessel"] * 2 +
-        ["Arven"] * 4 +
-        ["Iono"] * 4 +
-        ["Professor's Research"] * 2 +
-        ["Boss's Orders"] * 2 +
-        ["Fire Energy"] * 4 +
-        ["Psychic Energy"] * 4 +
-        ["Luminous Energy"] * 2 +
-        ["Mist Energy"] * 1
-    ),
-    "Raging Bolt ex": (
-        ["Raging Bolt ex"] * 4 +
-        ["Teal Mask Ogerpon ex"] * 4 +
-        ["Latias ex"] * 1 +
-        ["Fezandipiti ex"] * 1 +
-        ["Squawkabilly ex"] * 1 +
-        ["Prime Catcher"] * 1 +
-        ["Professor Sada's Vitality"] * 4 +
-        ["Nest Ball"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Earthen Vessel"] * 4 +
-        ["Night Stretcher"] * 3 +
-        ["Super Rod"] * 2 +
-        ["Bravery Charm"] * 3 +
-        ["Switch"] * 1 +
-        ["Area Zero Underdepths"] * 3 +
-        ["Crispin"] * 2 +
-        ["Professor's Research"] * 2 +
-        ["Iono"] * 2 +
-        ["Boss's Orders"] * 2 +
-        ["Grass Energy"] * 6 +
-        ["Lightning Energy"] * 3 +
-        ["Fighting Energy"] * 3
     ),
     "Miraidon ex": (
         ["Miraidon ex"] * 3 +
@@ -3406,168 +4281,6 @@ STANDARD_ARCHETYPES = {
         ["Metal Energy"] * 13 +
         ["Darkness Energy"] * 2
     ),
-    "Ceruledge ex": (
-        ["Charcadet"] * 4 +
-        ["Ceruledge ex"] * 4 +
-        ["Fezandipiti ex"] * 1 +
-        ["Squawkabilly ex"] * 1 +
-        ["Latias ex"] * 1 +
-        ["Secret Box"] * 1 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 3 +
-        ["Earthen Vessel"] * 4 +
-        ["Night Stretcher"] * 3 +
-        ["Super Rod"] * 2 +
-        ["Professor's Research"] * 4 +
-        ["Iono"] * 2 +
-        ["Boss's Orders"] * 2 +
-        ["Area Zero Underdepths"] * 2 +
-        ["Bravery Charm"] * 1 +
-        ["Fire Energy"] * 15 +
-        ["Jet Energy"] * 2
-    ),
-    "Teal Mask / Lillie's Clefairy": (
-        ["Teal Mask Ogerpon ex"] * 4 +
-        ["Lillie's Clefairy ex"] * 3 +
-        ["Mega Kangaskhan ex"] * 2 +
-        ["Meowth ex"] * 2 +
-        ["Wellspring Mask Ogerpon ex"] * 1 +
-        ["Latias ex"] * 2 +
-        ["Fezandipiti ex"] * 1 +
-        ["Koraidon ex"] * 1 +
-        ["Prime Catcher"] * 1 +
-        ["Area Zero Underdepths"] * 4 +
-        ["Crispin"] * 4 +
-        ["Lillie's Determination"] * 3 +
-        ["Cyrano"] * 2 +
-        ["Boss's Orders"] * 2 +
-        ["Lillie's Pearl"] * 2 +
-        ["Wondrous Patch"] * 3 +
-        ["Nest Ball"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Night Stretcher"] * 2 +
-        ["Super Rod"] * 1 +
-        ["Grass Energy"] * 5 +
-        ["Psychic Energy"] * 4 +
-        ["Water Energy"] * 2 +
-        ["Fighting Energy"] * 1
-    ),
-    "N's Zoroark ex": (
-        ["N's Zorua"] * 4 +
-        ["N's Zoroark ex"] * 4 +
-        ["N's Darumaka"] * 2 +
-        ["N's Darmanitan"] * 2 +
-        ["N's Reshiram"] * 2 +
-        ["Fezandipiti ex"] * 1 +
-        ["Munkidori"] * 2 +
-        ["Unfair Stamp"] * 1 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 2 +
-        ["Night Stretcher"] * 3 +
-        ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 2 +
-        ["Earthen Vessel"] * 2 +
-        ["Switch"] * 1 +
-        ["Lillie's Determination"] * 3 +
-        ["Professor's Research"] * 2 +
-        ["Iono"] * 3 +
-        ["Boss's Orders"] * 2 +
-        ["Artazon"] * 2 +
-        ["Darkness Energy"] * 8 +
-        ["Reversal Energy"] * 2
-    ),
-    "Alakazam / Dudunsparce": (
-        ["Abra"] * 4 +
-        ["Kadabra"] * 3 +
-        ["Alakazam"] * 4 +
-        ["Dunsparce"] * 4 +
-        ["Dudunsparce"] * 4 +
-        ["Fezandipiti ex"] * 1 +
-        ["Hero's Cape"] * 1 +
-        ["Rare Candy"] * 3 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 2 +
-        ["Night Stretcher"] * 3 +
-        ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 2 +
-        ["Lillie's Determination"] * 4 +
-        ["Arven"] * 3 +
-        ["Boss's Orders"] * 2 +
-        ["Artazon"] * 2 +
-        ["Psychic Energy"] * 6 +
-        ["Jet Energy"] * 2
-    ),
-    "Slowking": (
-        ["Slowpoke"] * 4 +
-        ["Slowking"] * 4 +
-        ["Kyurem"] * 2 +
-        ["Conkeldurr"] * 2 +
-        ["Regigigas"] * 1 +
-        ["Latias ex"] * 2 +
-        ["Fezandipiti ex"] * 1 +
-        ["Meowth ex"] * 1 +
-        ["Secret Box"] * 1 +
-        ["Academy at Night"] * 4 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 2 +
-        ["Night Stretcher"] * 4 +
-        ["Lana's Aid"] * 2 +
-        ["Ciphermaniac's Codebreaking"] * 4 +
-        ["Lillie's Determination"] * 3 +
-        ["Professor's Research"] * 2 +
-        ["Boss's Orders"] * 1 +
-        ["Counter Catcher"] * 1 +
-        ["Psychic Energy"] * 7 +
-        ["Jet Energy"] * 4
-    ),
-    "Mega Excadrill ex / Metang": (
-        ["Drilbur"] * 4 +
-        ["Mega Excadrill ex"] * 3 +
-        ["Beldum"] * 4 +
-        ["Metang"] * 4 +
-        ["Fezandipiti ex"] * 1 +
-        ["Latias ex"] * 1 +
-        ["Precious Trolley"] * 1 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 2 +
-        ["Night Stretcher"] * 2 +
-        ["Super Rod"] * 2 +
-        ["Switch"] * 2 +
-        ["Arven"] * 3 +
-        ["Lillie's Determination"] * 3 +
-        ["Professor's Research"] * 2 +
-        ["Iono"] * 2 +
-        ["Boss's Orders"] * 2 +
-        ["Metal Energy"] * 14
-    ),
-    "Crustle": (
-        ["Dwebble"] * 4 +
-        ["Crustle"] * 4 +
-        ["Teal Mask Ogerpon ex"] * 2 +
-        ["Munkidori"] * 2 +
-        ["Fezandipiti ex"] * 1 +
-        ["Hero's Cape"] * 1 +
-        ["Bug Catching Set"] * 4 +
-        ["Buddy-Buddy Poffin"] * 4 +
-        ["Ultra Ball"] * 4 +
-        ["Nest Ball"] * 2 +
-        ["Night Stretcher"] * 2 +
-        ["Super Rod"] * 2 +
-        ["Counter Catcher"] * 2 +
-        ["Switch"] * 2 +
-        ["Arven"] * 4 +
-        ["Lillie's Determination"] * 3 +
-        ["Iono"] * 3 +
-        ["Boss's Orders"] * 2 +
-        ["Grass Energy"] * 8 +
-        ["Darkness Energy"] * 2 +
-        ["Luminous Energy"] * 2
-    )
 }
 
 

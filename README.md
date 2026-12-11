@@ -1,42 +1,41 @@
 # Project Vulpix 2.0 — Championship Pokémon TCG Simulator, Deck Builder & AI Coach Suite
 
-A complete, zero-dependency Python Pokémon TCG Standard Format simulator, Multi-Determinization ISMCTS AI engine, 2nd-Order Anti-Meta Tournament Optimizer, Interactive AI Coach, and 5-tab Web Analytics Dashboard built around the **2026 World Championship** metagame.
+A complete, zero-dependency Python Pokémon TCG Standard Format simulator, Multi-Determinization ISMCTS AI engine, 2nd-Order Anti-Meta Tournament Optimizer, Interactive AI Coach, and 5-tab Web Analytics Dashboard updated for the **December 2026 Standard Format (Regulation Marks H, I, J — Temporal Forces through Delta Reign)** and verified **LAIC São Paulo, Stuttgart, and Las Vegas Regional** metagames.
 
 ---
 
 ## 🌟 Core Capabilities
 
-### 1. Authentic Standard Format Rules Engine (`Game Engine.py` + `cards.json`)
-- **130 Unique Validated Cards** covering Scarlet & Violet through Mega Evolution / Journey Together / Destined Rivals / Pitch Black.
-- **Official Rulebook Compliance**: 7-card opening hand & separate 6-card Prizes, Mulligan tracking, P1 Turn-1 restrictions, strict Stage-2 `Rare Candy` evolution validation, Weakness ($\times 2$), Resistance ($-30$), Special Conditions + Pokémon Checkup, `Area Zero Underdepths` 8-bench expansion & bench-shrink rule, and 1-per-deck ACE SPEC legality.
-- **Complete 2026 Worlds Mechanics**:
-  - *Lillie's Clefairy ex* (`Fairy Zone` Dragon $\rightarrow$ Psychic $\times 2$ Weakness + `Full Moon Rondo` bench scaling) & *Lillie's Pearl* ($-1$ Prize).
-  - *Crustle* (`Mysterious Rock Inn` Pokémon ex immunity + `Superb Scissors` shred).
-  - *N's Zoroark ex* (`Trade` + `Night Joker` copying *N's Darmanitan* / *N's Reshiram*).
-  - *Alakazam* (`Psychic Draw` + `Powerful Hand` $20\times$ hand size damage counters) & *Dudunsparce* (`Run Away Draw`).
-  - *Slowking* (`Seek Inspiration` + `Academy at Night` stacking *Kyurem* `Trifrost`, *Conkeldurr* `Gutsy Swing`, *Regigigas* `Jewel Break`).
-  - *Mega Excadrill ex* (340 HP, 3-Prize Mega ex, `Maximum Drilling` 330 dmg) & *Metang* (`Metal Maker`).
-  - *Dragapult ex*, *Charizard ex*, *Gardevoir ex*, *Terapagos ex*, *Raging Bolt ex*, *Miraidon ex*, *Gholdengo ex*, *Ceruledge ex*, *Milotic ex* (`Sparkling Scales`), *Cornerstone Mask Ogerpon ex* (`Cornerstone Stance`), *Dipplin* (`Festival Lead` double-attack), *Dusknoir* (`Cursed Blast`), *Froslass* (`Freezing Shroud`), *Latias ex* (`Skyliner`), *Bloodmoon Ursaluna ex* (`Seasoned Skill`), *Sparkling Crystal*, *Luminous Energy*, *Mist Energy*, *Reversal Energy*.
+### 1. Complete December 2026 Standard Catalog (`sync_standard_cards.py` + `cards.json` + `standard_prints.json`)
+- **1,467 Unique Official Standard-Legal Cards (H/I/J + Basic Energies)** synced directly from TCGdex (`1,202` Pokémon, `240` Trainers, `25` Energies, all `29` official ACE SPECs — **3,382 prints across all 20 Standard sets** from *Temporal Forces* `TEF` through *Delta Reign* `DLR`).
+- **One-Command Sync**: Re-run `python sync_standard_cards.py` anytime a new set drops to pull new cards & prints while preserving hand-tuned engine overrides.
+- **Exact `SET NUMBER` PTCGL / Limitless Import**: Indexes **5,252** set-code + collector-number keys (`DLR 84`, `PFL 84`, `DRI 12`, `POR 81`, etc.) plus accent-insensitive resolution (`Poke Pad` → `Poké Pad`) and live **Standard H/I/J Rotation Legality Badges** highlighting any rotated Regulation Mark G cards.
 
-### 2. Multi-Tiered AI & Interactive Coach (`ai_opponents.py`, `ai_coach.py`)
-- **Tier 1 — Casual (`TurnBasedGreedyAI`)**: Damage-aware tactical sequencer with wall-retreat logic and smart energy/tool targeting.
-- **Tier 2 — Competitor (`CompetitorAI`)**: Multi-Determinization Information-Set MCTS (ISMCTS) with temporal discounting.
-- **Tier 3 — Championship Master (`ChampionshipMasterAI`)**: Deep Multi-Determinization ISMCTS (6 belief determinizations, 240+ iterations).
-- **AI Coach (`AICoach`)**: Genuine ISMCTS lookahead move ranking, real-time blunder/inaccuracy grading, and Live Pokémon TCG Live board-state analysis.
+### 2. Authentic December 2026 Standard Rules Engine (`Game Engine.py`)
+- **Official Rulebook Compliance**: 7-card opening hand & separate 6-card Prizes, Mulligan tracking, P1 Turn-1 restrictions (with `Carmine` Turn-1 exception), strict Stage-2 `Rare Candy` evolution validation, Weakness ($\times 2$), Resistance ($-30$), Special Conditions + Pokémon Checkup, `Area Zero Underdepths` 8-bench expansion & bench-shrink rule, and 1-per-deck ACE SPEC enforcement (including Energy ACE SPECs).
+- **Verified December 2026 Meta Mechanics**:
+  - *Mega Rayquaza ex* (`Ruler's Roar` top-4 Basic Energy attach on bench play + `Storm Emerald` $50\times$ Fire & Lightning Energy in play) & *Azurill* (`Bouncy-Bounce Charge`).
+  - *Mega Lopunny ex* (`Gale Thrust` $60 + 170 = 230$ on switch-in + `Spiky Hopper` $160$ shred through *Crustle*).
+  - *Hydrapple ex* (`Ripening Charge` Grass attach + 30 heal + `Syrup Storm` $30 + 30\times$ Grass Energy in play).
+  - *N's Zoroark ex* (`Trade` + `Night Joker` copying *N's Darmanitan*, *N's Zekrom* `Rampaging Thunder`, *N's Reshiram*) & *N's PP Up*.
+  - *Lillie's Clefairy ex* (`Fairy Zone` Dragon $\rightarrow$ Psychic $\times 2$ Weakness + `Full Moon Rondo`), *Mega Kangaskhan ex* (`Run Errand` + `Rapid-Fire Combo`), *Meowth ex* (`Last-Ditch Catch`), *Lillie's Pearl* ($-1$ Prize).
+  - *Dragapult ex* (`Phantom Dive`) & *Blaziken ex* (`Seething Spirit`), *Dusknoir* (`Cursed Blast`), *Budew* (`Itchy Pollen` Item Lock), *Psyduck* (`Damp` blocking `Cursed Blast`).
+  - *Dipplin* (`Festival Lead` double-attack) + *Thwackey* (`Boom Boom Groove` free card search under *Festival Grounds*).
+  - *Crustle* (`Mysterious Rock Inn` ex-wall), *Alakazam* (`Powerful Hand`) + *Dudunsparce* (`Run Away Draw`), *Slowking* (`Seek Inspiration` + *Academy at Night*), *Mega Excadrill ex* (3-Prize, `Maximum Drilling` 330 dmg) + *Metang* (`Metal Maker`).
+  - **2026 H/I/J Staples & ACE SPECs**: *Battle Cage* (blocks bench damage counters), *Team Rocket's Watchtower* (shuts off Colorless Abilities), *Neutralization Zone*, *Air Balloon* ($-2$ retreat), *Counter Gain*, *Poké Pad*, *Mega Signal*, *Dawn*, *Hilda*, *Judge*, *Carmine*, *Kieran*, *Pokégear 3.0*, *Brilliant Blender*, *Sacred Ash*, *Energy Switch*, *Prism Energy*, *Neo Upper Energy*, *Legacy Energy* ($-1$ Prize), *Enriching Energy*, *Ignition Energy*, *Mist Energy* — plus a generic text-driven Standard Trainer fallback so all 240 Standard Trainers execute meaningfully in simulation.
 
-### 3. Deck Builder, 2nd-Order Anti-Meta Optimizer & Strategy Planner (`deck_builder.py`, `meta_gauntlet.py`, `strategy_planner.py`)
-- **Scratch Synthesizer**: Multi-type energy allocation, Stage-2 partner chains, and competitive Trainer ratios.
-- **Targeted Counter-Deck Generator**: Hard-counters any of the 14 meta archetypes OR dynamically analyzes any pasted Limitless / PTCGL decklist.
-- **Rogue Deck Innovator**: 13 non-repeating rogue archetypes with full companion synergies.
-- **2nd-Order Anti-Meta EV Optimizer**: Presets for **2026 Worlds Day 1 & Day 2** plus optional **2nd-Order Counter-Meta Shift** modeling (beat the dominant deck *and* the decks people bring to counter it).
-- **Equal-AI Meta Gauntlet**: Unbiased win-rate testing across all 14 tournament archetypes with true mulligan telemetry.
-- **Data-Driven Strategy Planner**: Exact 3-3 / 2-2-2 / Single-Prize roadmaps, Weakness $\times 2$ & Fairy Zone alerts, and wall counters.
+### 3. Multi-Tiered AI, Interactive Coach & Tournament Optimizers (`ai_opponents.py`, `ai_coach.py`, `deck_builder.py`, `meta_gauntlet.py`, `strategy_planner.py`)
+- **3 AI Opponent Tiers**: Tier 1 Casual (`TurnBasedGreedyAI`), Tier 2 Competitor (`CompetitorAI` ISMCTS), Tier 3 Championship Master (`ChampionshipMasterAI` deep multi-determinization ISMCTS).
+- **15 Active December 2026 Tournament Archetypes (100% H/I/J Legal)** from **LAIC São Paulo**, **Stuttgart Regional**, and **Las Vegas Regional**: *Dragapult ex*, *Dragapult / Blaziken ex*, *N's Zoroark ex*, *Teal Mask / Lillie's Clefairy (Basic Box)*, *Mega Lopunny ex / Dusknoir*, *Slowking*, *Alakazam / Dudunsparce*, *Teal Mask / Hydrapple ex*, *Mega Rayquaza ex*, *Mega Excadrill ex / Metang*, *Crustle*, *Dipplin / Thwackey (Festival Lead)*, *Raging Bolt ex*, *Ceruledge ex*, and *Terapagos ex* (plus 4 legacy G-mark archetypes kept tagged for historical comparison).
+- **Scratch Synthesizer & 16 Rogue Archetypes**: Builds 100% H/I/J Standard-legal 60-card decks around any of the 1,202 Standard Pokémon.
+- **2nd-Order Anti-Meta EV Optimizer**: Presets for **Dec 2026 LAIC/Vegas**, **Worlds Day 1**, and **Worlds Day 2** with optional **2nd-Order Counter-Meta Shift** modeling.
+- **Equal-AI Meta Gauntlet & Strategy Planner**: Unbiased win-rate testing across the 15 active Dec 2026 archetypes, true mulligan telemetry, 3-3 / 2-2-2 prize maps, Weakness $\times 2$ / Fairy Zone math, and Stadium/Wall threat alerts.
 
 ### 4. 5-Tab Visual Analytics & Coaching Web Suite (`run_app.py`, `server.py`, `web/`)
-1. **Meta Gauntlet** — Paste PTCGL/Limitless lists, pick AI Tier, view interactive Chart.js bar/radar/prize velocity charts.
-2. **Deck Builder** — Autocomplete scratch builder, targeted counter-deck (meta or custom pasted list), and 13 rogue archetypes with 1-click *Test in Gauntlet*.
-3. **Anti-Meta EV** — Worlds Day 1 / Day 2 presets, 2nd-Order Counter-Meta Shift toggle, and horizontal candidate EV comparison.
-4. **Strategy Guide** — Matchup-specific prize roadmaps, weakness badges, wall alerts, and Dos & Don'ts.
+1. **Meta Gauntlet** — Paste any PTCGL/Limitless decklist with live H/I/J rotation validation, select AI Tier, and inspect Chart.js bar/radar/prize velocity charts.
+2. **Deck Builder** — Autocomplete across all 1,202 Pokémon & 29 ACE SPECs, targeted counter-deck synthesis (meta or custom pasted list), and 16 rogue archetypes with 1-click *Test in Gauntlet*.
+3. **Anti-Meta EV** — **Dec 2026 LAIC/Vegas** + Worlds Day 1 / Day 2 presets, 2nd-Order Counter-Meta Shift toggle, and horizontal candidate EV comparison.
+4. **Strategy Guide** — Matchup-specific prize roadmaps, weakness badges, Stadium/Ability alerts (`Battle Cage`, `Team Rocket's Watchtower`, `Psyduck Damp`, `Budew` lock), and Dos & Don'ts.
 5. **AI Coach & Practice Arena** — Play live turn-by-turn matches against Casual/Competitor/Master AI with instant blunder grading, OR analyze any Live PTCGL board state.
 
 ---
@@ -49,7 +48,12 @@ python run_app.py
 ```
 Opens automatically at `http://localhost:8080`.
 
-### Run the Complete Automated Test Suite (67 Tests)
+### Sync Latest Official Standard Cards (TCGdex API)
+```bash
+python sync_standard_cards.py
+```
+
+### Run the Complete Automated Test Suite (71 Tests)
 ```bash
 python -m unittest test_game_engine.py test_deck_builder.py test_suite_vulpix.py test_server.py -v
 ```
@@ -65,18 +69,20 @@ python gui_app.py
 
 ```
 .
-├── Game Engine.py       # Core TCG Rules Engine, 14 Archetypes, Greedy AI, Multi-Det ISMCTS & Matrix Runner
-├── cards.json           # 130 deduplicated, verified Standard & 2026 Worlds cards
-├── deck_builder.py      # DeckValidator, Scratch Builder, PTCGL Parser, Counter/Rogue Engines & 2nd-Order Optimizer
-├── meta_gauntlet.py     # Equal-AI Meta Gauntlet testing engine with true mulligan telemetry
-├── ai_opponents.py      # Casual, Competitor, and Championship Master AI personas
-├── ai_coach.py          # ISMCTS AI Coach, Blunder Detector & Live PTCGL Board Adapter
-├── strategy_planner.py  # Data-driven Matchup Guide, Weakness Math & Prize-Map Planner
-├── server.py            # Zero-dependency ThreadingHTTPServer JSON REST API + Live Match Session Manager
-├── run_app.py           # One-click Web Dashboard launcher
-├── gui_app.py           # Native Tkinter Desktop GUI
-├── web/                 # 5-tab Tailwind + Chart.js + Lucide Web Dashboard (index.html, app.js, styles.css)
-└── test_*.py            # 67 automated unit, mechanics, builder, and REST API tests
+├── sync_standard_cards.py # Live TCGdex GraphQL sync for all Standard-legal (H/I/J) cards & prints
+├── cards.json             # 1,467 unique Dec 2026 Standard cards (H/I/J + Basic Energy) + 25 legacy test cards
+├── standard_prints.json   # 5,252 SET+NUMBER lookup keys across all 20 H/I/J Standard sets
+├── Game Engine.py         # Core TCG Rules Engine, 15 Dec 2026 Meta Archetypes, Greedy AI & Multi-Det ISMCTS
+├── deck_builder.py        # DeckValidator (with rotation check), Scratch Builder, PTCGL Parser & 2nd-Order Optimizer
+├── meta_gauntlet.py       # Equal-AI Meta Gauntlet testing engine with true mulligan telemetry
+├── ai_opponents.py        # Casual, Competitor, and Championship Master AI personas
+├── ai_coach.py            # ISMCTS AI Coach, Blunder Detector & Live PTCGL Board Adapter
+├── strategy_planner.py    # Data-driven Matchup Guide, Weakness Math & Prize-Map Planner
+├── server.py              # Zero-dependency ThreadingHTTPServer JSON REST API + Live Match Session Manager
+├── run_app.py             # One-click Web Dashboard launcher
+├── gui_app.py             # Native Tkinter Desktop GUI
+├── web/                   # 5-tab Tailwind + Chart.js + Lucide Web Dashboard (index.html, app.js, styles.css)
+└── test_*.py              # 71 automated unit, mechanics, Standard catalog, builder, and REST API tests
 ```
 
 ---

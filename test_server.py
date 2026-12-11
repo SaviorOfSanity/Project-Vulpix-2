@@ -62,8 +62,14 @@ class TestVulpixServerAPI(unittest.TestCase):
         res = self._get('/api/archetypes')
         self.assertEqual(res["status"], "success")
         self.assertIn("archetypes", res)
+        self.assertGreaterEqual(res["standard_2026_count"], 15)
         self.assertIn("Charizard ex", res["archetypes"])
         self.assertIn("Ceruledge ex", res["archetypes"])
+        self.assertIn("Mega Rayquaza ex", res["archetypes"])
+        self.assertIn("Mega Lopunny ex / Dusknoir", res["archetypes"])
+        self.assertIn("Dipplin / Thwackey (Festival Lead)", res["archetypes"])
+        self.assertTrue(res["archetypes"]["Mega Rayquaza ex"]["is_standard_2026"])
+        self.assertFalse(res["archetypes"]["Charizard ex"]["is_standard_2026"])
 
     def test_post_build_scratch_deck(self):
         res = self._post('/api/build_scratch_deck', {
@@ -78,10 +84,18 @@ class TestVulpixServerAPI(unittest.TestCase):
     def test_get_cards_catalog(self):
         res = self._get('/api/cards')
         self.assertEqual(res["status"], "success")
-        self.assertGreaterEqual(res["total_cards"], 120)
+        self.assertGreaterEqual(res["standard_legal_count"], 1450)
+        self.assertGreaterEqual(res["total_prints"], 3300)
+        self.assertGreaterEqual(res["sets_count"], 18)
         self.assertIn("Lillie's Clefairy ex", res["pokemon"])
         self.assertIn("Crustle", res["pokemon"])
+        self.assertIn("Mega Rayquaza ex", res["pokemon"])
         self.assertIn("Sparkling Crystal", res["ace_specs"])
+        self.assertIn("Legacy Energy", res["ace_specs"])
+
+        # Query filter test
+        q_res = self._get('/api/cards?q=rayquaza')
+        self.assertIn("Mega Rayquaza ex", q_res["pokemon"])
 
     def test_post_parse_deck(self):
         sample_ptcgl = (

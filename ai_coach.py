@@ -48,7 +48,12 @@ class AICoach:
 
         if action_type == 'play_pokemon':
             card = player.hand[action[1]]
-            extra = " (Triggers Last-Ditch Catch Supporter search!)" if card.name == "Meowth ex" else " (Expands board presence & prepares evolution)."
+            if card.name == "Meowth ex":
+                extra = " (Triggers Last-Ditch Catch Supporter search!)"
+            elif card.name == "Mega Rayquaza ex":
+                extra = " (Triggers Ruler's Roar top-4 Energy acceleration!)"
+            else:
+                extra = " (Expands board presence & prepares evolution)."
             return f"Play {card.name} to Bench{extra}"
         elif action_type == 'evolve':
             card = player.hand[action[1]]
@@ -73,7 +78,12 @@ class AICoach:
                 "Earthen Vessel": "Finds 2 Basic Energies & fuels discard synergies.",
                 "Night Stretcher": "Recovers key Pokémon or Basic Energy from discard.",
                 "Wondrous Patch": "Accelerates Psychic Energy from discard to Benched Psychic Pokémon.",
-                "Counter Catcher": "Gusts high-value target while trailing in Prizes."
+                "Counter Catcher": "Gusts high-value target while trailing in Prizes.",
+                "Poké Pad": "Searches any non-Rule Box Pokémon from deck to hand.",
+                "Mega Signal": "Searches any Mega Evolution Pokémon ex from deck to hand.",
+                "N's PP Up": "Accelerates Basic Energy from discard to a Benched N's Pokémon.",
+                "Brilliant Blender": "Discards up to 5 cards from deck to fuel Energy/discard synergies.",
+                "Pokégear 3.0": "Looks at top 7 cards to find a Supporter."
             }
             hint = item_hints.get(card.name, "Generates item tempo advantage.")
             return f"Play Item{ace_str}: {card.name} ({hint})"
@@ -101,7 +111,12 @@ class AICoach:
                 "Boss's Orders": "Gusts opponent's vulnerable bench target into Active.",
                 "Crispin": "Accelerates 1 Basic Energy onto board & 1 of another type to hand.",
                 "Arven": "Searches 1 Item and 1 Tool card from deck.",
-                "Ciphermaniac's Codebreaking": "Stacks 2 key cards on top of deck."
+                "Ciphermaniac's Codebreaking": "Stacks 2 key cards on top of deck.",
+                "Dawn": "Searches 1 Basic, 1 Stage 1, and 1 Stage 2 Pokémon from deck.",
+                "Hilda": "Searches 1 Evolution Pokémon and 1 Energy card from deck.",
+                "Judge": "Both players shuffle hands and draw 4 cards.",
+                "Carmine": "Discards hand and draws 5 cards (playable going 1st!).",
+                "Kieran": "Boosts attacks by +30 vs Pokémon ex or switches Active."
             }
             hint = supp_hints.get(card.name, "Supporter utility.")
             return f"Play Supporter: {card.name} ({hint})"
@@ -211,6 +226,14 @@ class AICoach:
             chosen_score = evaluation["current_eval"]
 
         delta = max(0.0, best_score - chosen_score)
+
+        # Passing the turn when a positive-damage or KO attack is immediately available is always a tactical error
+        best_action = top_recs[0]["action"]
+        if chosen_move == ('pass',) and best_action[0] == 'attack':
+            if "KNOCK OUT" in top_recs[0]["description"]:
+                delta = max(delta, blunder_threshold + 0.05)
+            else:
+                delta = max(delta, 0.10)
 
         if delta <= 0.03:
             grade = "Best Move"

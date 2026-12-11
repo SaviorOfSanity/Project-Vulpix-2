@@ -73,10 +73,13 @@ class StrategyPlanner:
                     stadiums.add(name)
                 if cdata.get("trainer_type") == "Tool":
                     tools.add(name)
-                if name in ("Professor's Research", "Iono", "Professor Sada's Vitality", "Lillie's Determination", "Crispin", "Arven"):
+                if name in ("Professor's Research", "Iono", "Professor Sada's Vitality", "Lillie's Determination", "Crispin", "Arven", "Judge", "Dawn", "Hilda", "Carmine", "Brock's Scouting", "Colress's Tenacity"):
                     draw_supporters.append(name)
                 if name in ("Boss's Orders", "Counter Catcher", "Prime Catcher"):
                     gust_cards.append(name)
+            elif ctype == "Energy":
+                if cdata.get("is_ace_spec", False):
+                    ace_specs.append(name)
 
         return {
             "pokemon": pokemon_cards,
@@ -163,7 +166,13 @@ class StrategyPlanner:
         if "Psychic Draw" in my_comp["abilities"] or "Run Away Draw" in my_comp["abilities"]:
             setup_notes.append("Chain Dudunsparce Run Away Draw + Kadabra/Alakazam Psychic Draw to push hand size above 10 cards.")
         if "Trade" in my_comp["abilities"]:
-            setup_notes.append("Bench N's Darmanitan / N's Reshiram early so N's Zoroark ex has immediate Night Joker attack options.")
+            setup_notes.append("Bench N's Darmanitan / N's Zekrom / N's Reshiram early so N's Zoroark ex has immediate Night Joker attack options.")
+        if "Ruler's Roar" in my_comp["abilities"]:
+            setup_notes.append("Bench Mega Rayquaza ex from hand to trigger Ruler's Roar and pair with Crispin / Azurill to ramp Fire & Lightning Energy for Storm Emerald.")
+        if "Ripening Charge" in my_comp["abilities"]:
+            setup_notes.append("Stack Teal Mask Ogerpon ex Teal Dance + Hydrapple ex Ripening Charge to push Syrup Storm past 300+ damage.")
+        if "Boom Boom Groove" in my_comp["abilities"]:
+            setup_notes.append("Establish Dipplin Active + Festival Grounds + Thwackey on bench to search any card every turn while double-attacking.")
 
         bench_priorities = " ".join(setup_notes)
 
@@ -203,12 +212,30 @@ class StrategyPlanner:
             warnings.append("WALL ALERT: Opponent runs Cornerstone Mask Ogerpon ex (immune to Pokémon with Abilities). Use Ability-less attackers or shred!")
         if "Sparkling Scales" in opp_comp["abilities"] and my_comp["has_tera"]:
             warnings.append("WALL ALERT: Opponent runs Milotic ex (Sparkling Scales — immune to Tera Pokémon!). Use non-Tera attackers to break the lock.")
-        if "Neutral Center" in opp_comp["stadiums"]:
-            warnings.append("Opponent runs Neutral Center ACE SPEC: Keep a counter-Stadium ready so your Pokémon ex aren't locked out by non-Rule Box blockers.")
+        if "Neutral Center" in opp_comp["stadiums"] or "Neutralization Zone" in opp_comp["stadiums"]:
+            warnings.append("Opponent runs Neutralization Zone ACE SPEC: Keep a counter-Stadium ready so your Pokémon ex aren't locked out by non-Rule Box blockers.")
+        if "Battle Cage" in opp_comp["stadiums"]:
+            warnings.append("STADIUM ALERT: Opponent runs Battle Cage — prevents bench damage counters from Phantom Dive, Cursed Blast, and Adrena-Brain until bumped!")
+        if "Team Rocket's Watchtower" in opp_comp["stadiums"]:
+            warnings.append("STADIUM ALERT: Opponent runs Team Rocket's Watchtower — shuts off ALL Colorless Pokémon Abilities (Mega Kangaskhan ex, Mega Rayquaza ex, Meowth ex, Noctowl, Dudunsparce, Bouffalant)!")
+        if "Damp" in opp_comp["abilities"]:
+            warnings.append("ABILITY LOCK: Opponent runs Psyduck (Damp) — disables Dusknoir & Dusclops Cursed Blast while in play!")
+        if "Budew" in opp_deck:
+            warnings.append("ITEM LOCK ALERT: Opponent plays Budew (Itchy Pollen) — prepare to survive Turn-1 Item lock by prioritizing Supporter/Poké Pad/evolution search early.")
 
-        # Specific Worlds Meta Threats
+        # Specific Dec 2026 Meta Threats
         if "Dragapult ex" in opp_deck:
-            warnings.append("Phantom Dive Threat (200 Active + 60 Bench): Evolve <=60 HP Basics promptly or attach Mist Energy to protect your bench from double-KO turns.")
+            warnings.append("Phantom Dive Threat (200 Active + 60 Bench): Evolve <=60 HP Basics promptly or drop Battle Cage / Mist Energy to protect your bench from double-KO turns.")
+        if "Mega Lopunny ex" in opp_deck:
+            warnings.append("Mega Lopunny ex Threat: Gale Thrust hits 230 for 1 Colorless on switch-in (360 with Dusknoir!), and Spiky Hopper (160) SHREDS through Crustle/walls—exploit Fighting ×2 Weakness for a 3-Prize OHKO!")
+        if "Mega Rayquaza ex" in opp_deck:
+            warnings.append("Mega Rayquaza ex Threat: Storm Emerald scales 50× every Fire & Lightning Energy in play—target benched energy holders or shut off Ruler's Roar with Team Rocket's Watchtower / Crustle.")
+        if "Hydrapple ex" in opp_deck:
+            warnings.append("Hydrapple ex Threat: Ripening Charge heals 30 while accelerating Grass Energy for Syrup Storm (30 + 30× Grass in play)—burst KO with Fire weakness or gust Teal Mask Ogerpon ex.")
+        if "Boom Boom Groove" in opp_comp["abilities"]:
+            warnings.append("Festival Lead Engine: Bump Festival Grounds Stadium immediately to disable Dipplin's double attack and limit Thwackey's Boom Boom Groove loop.")
+        if "Legacy Energy" in opp_comp["ace_specs"]:
+            warnings.append("Opponent runs Legacy Energy ACE SPEC (-1 Prize on KO by attack damage): Plan around a 1-prize swing or KO with damage counters.")
         if "Cursed Blast" in opp_comp["abilities"]:
             warnings.append("Dusknoir/Dusclops Cursed Blast Threat: Opponent can drop 50–130 damage counters and manipulate prize counts for Counter Catcher / Unfair Stamp.")
         if "Unfair Stamp" in opp_comp["ace_specs"]:

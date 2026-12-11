@@ -202,6 +202,34 @@ class TestDeckBuilder(unittest.TestCase):
         self.assertIn("Crustle", shifted)
         self.assertLess(shifted["Dragapult ex"], 0.80)
 
+    def test_dec_2026_limitless_set_code_import_and_rotation_check(self):
+        """Test SET+NUMBER print lookup, accent-insensitive Poké Pad, and H/I/J rotation warnings."""
+        text = (
+            "Pokémon: 10\n"
+            "4 Mega Rayquaza ex DLR 84\n"
+            "3 Azurill DLR 80\n"
+            "3 Crustle DRI 12\n"
+            "Trainer: 6\n"
+            "4 Poke Pad POR 81\n"
+            "2 Arven OBF 186\n"
+            "Energy: 4\n"
+            "4 Basic {R} Energy SVE 2\n"
+        )
+        deck, unknown = self.builder.import_from_ptcgl_detailed(text)
+        self.assertEqual(unknown, [])
+        self.assertEqual(len(deck), 20)
+        self.assertIn("Mega Rayquaza ex", deck)
+        self.assertIn("Poké Pad", deck)
+        rotated = DeckValidator.get_rotated_cards(deck, self.factory)
+        self.assertEqual(rotated, ["Arven"])
+
+    def test_scratch_builder_generates_standard_legal_dec_2026_decks(self):
+        """Verify scratch generator produces 100% H/I/J Standard-legal 60-card decks for Dec 2026 & arbitrary Standard Pokémon."""
+        for atk in ["Mega Rayquaza ex", "Mega Lopunny ex", "Hydrapple ex", "Dipplin", "Mega Gardevoir ex"]:
+            deck = self.builder.generate_deck_from_scratch(atk)
+            is_valid, errors = DeckValidator.validate_deck(deck, self.factory, enforce_standard_rotation=True)
+            self.assertTrue(is_valid, f"{atk} failed H/I/J Standard validation: {errors}")
+
 
 if __name__ == '__main__':
     unittest.main()

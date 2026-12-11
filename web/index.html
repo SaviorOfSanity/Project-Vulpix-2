@@ -46,7 +46,7 @@
             Vulpix AI Championship Suite
           </h1>
           <p class="text-[11px] text-slate-400">
-            2026 Worlds Standard Format • <span id="header-card-count">130</span> Cards • Multi-Det ISMCTS • AI Coach
+            Dec 2026 Standard (H/I/J) • <span id="header-card-count">1,467</span> Standard Cards (<span id="header-print-count">3,382</span> Prints) • Multi-Det ISMCTS • AI Coach
           </p>
         </div>
       </div>
@@ -87,7 +87,7 @@
             <h2 class="text-base font-bold text-indigo-400 flex items-center gap-2">
               <i data-lucide="swords" class="w-5 h-5"></i> Standard Format Meta Gauntlet Testing Engine
             </h2>
-            <p class="text-xs text-slate-400 mt-0.5">Paste any PTCGL / Limitless decklist or choose one of 14 tournament archetypes for equal-AI testing.</p>
+            <p class="text-xs text-slate-400 mt-0.5">Paste any PTCGL / Limitless decklist (all 20 H/I/J Standard sets supported!) or choose from 15 active Dec 2026 tournament archetypes for equal-AI testing.</p>
           </div>
           <span id="gauntlet-valid-badge" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700">
             Paste deck to validate
@@ -216,7 +216,7 @@
               </thead>
               <tbody id="gauntlet-table-body" class="divide-y divide-slate-800/40">
                 <tr>
-                  <td colspan="5" class="p-4 text-center text-slate-500 italic">Run gauntlet to view matchup telemetry across all 14 archetypes.</td>
+                  <td colspan="5" class="p-4 text-center text-slate-500 italic">Run gauntlet to view matchup telemetry across all 15 December 2026 Standard archetypes.</td>
                 </tr>
               </tbody>
             </table>
@@ -245,7 +245,7 @@
             <h2 class="text-base font-bold text-amber-400 flex items-center gap-2">
               <i data-lucide="hammer" class="w-5 h-5"></i> 60-Card Deck Builder, Targeted Counter & Rogue Innovator
             </h2>
-            <p class="text-xs text-slate-400 mt-0.5">Synthesize multi-type decks from scratch, hard-counter any meta or custom pasted deck, or discover 13 rogue archetypes.</p>
+            <p class="text-xs text-slate-400 mt-0.5">Synthesize 100% H/I/J Standard-legal decks around any of 1,202 Pokémon, hard-counter any meta or custom pasted list, or discover 16 rogue archetypes.</p>
           </div>
           <div id="builder-mode-title" class="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
             Synthesize Deck
@@ -302,9 +302,9 @@
             <!-- Mode 3: Rogue Deck Innovator -->
             <div class="glass-card rounded-xl p-4 space-y-2 border-l-4 border-purple-500">
               <h3 class="font-bold text-purple-300 flex items-center gap-1.5">
-                <i data-lucide="shuffle" class="w-3.5 h-3.5 text-purple-400"></i> Rogue Deck Innovator (13 Non-Repeating Ideas)
+                <i data-lucide="shuffle" class="w-3.5 h-3.5 text-purple-400"></i> Rogue Deck Innovator (16 Non-Repeating Ideas)
               </h3>
-              <p class="text-[11px] text-slate-400">Cycles through 13 authentic underground archetypes with full engine synergies (Crustle ex-Wall, Festival Lead, Dusknoir+Drifloon, Milotic Anti-Tera, Froslass Shroud, etc.).</p>
+              <p class="text-[11px] text-slate-400">Cycles through 16 authentic underground archetypes with full engine synergies (Mega Rayquaza ex, Mega Lopunny ex + Dusknoir, Hydrapple ex, Crustle ex-Wall, Festival Lead + Thwackey, Milotic Anti-Tera, Froslass Shroud, etc.).</p>
               <button onclick="discoverRogueDeck()" class="w-full py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 font-bold text-white shadow transition">
                 🎲 Discover Surprise Rogue Deck
               </button>
@@ -388,11 +388,14 @@
             </div>
 
             <!-- Quick Championship Presets -->
-            <div class="flex gap-2 pt-1 pb-1">
-              <button onclick="applyWorldsPreset('day1')" class="flex-1 py-1.5 px-2 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-[11px] font-bold text-indigo-300 transition">
+            <div class="grid grid-cols-3 gap-1.5 pt-1 pb-1">
+              <button onclick="applyWorldsPreset('dec2026')" class="py-1.5 px-2 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-[10px] font-bold text-emerald-300 transition">
+                🏆 Dec 2026 LAIC/Vegas
+              </button>
+              <button onclick="applyWorldsPreset('day1')" class="py-1.5 px-2 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-[10px] font-bold text-indigo-300 transition">
                 🏆 Worlds Day 1
               </button>
-              <button onclick="applyWorldsPreset('day2')" class="flex-1 py-1.5 px-2 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/40 text-[11px] font-bold text-purple-300 transition">
+              <button onclick="applyWorldsPreset('day2')" class="py-1.5 px-2 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/40 text-[10px] font-bold text-purple-300 transition">
                 🏆 Worlds Day 2
               </button>
             </div>
@@ -400,57 +403,57 @@
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
                 <span>Dragapult ex Share</span>
-                <span id="slider-dp-val" class="font-mono font-bold text-indigo-400">43%</span>
+                <span id="slider-dp-val" class="font-mono font-bold text-indigo-400">20%</span>
               </div>
-              <input type="range" id="slider-dp" min="0" max="100" value="43" oninput="updateSliderTotals()" class="w-full accent-indigo-500">
+              <input type="range" id="slider-dp" min="0" max="100" value="20" oninput="updateSliderTotals()" class="w-full accent-indigo-500">
             </div>
 
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
-                <span>Teal Mask / Lillie's Clefairy</span>
-                <span id="slider-tm-val" class="font-mono font-bold text-emerald-400">11%</span>
+                <span>Basic Box (Mega Kangaskhan / Clefairy)</span>
+                <span id="slider-tm-val" class="font-mono font-bold text-emerald-400">14%</span>
               </div>
-              <input type="range" id="slider-tm" min="0" max="100" value="11" oninput="updateSliderTotals()" class="w-full accent-emerald-500">
+              <input type="range" id="slider-tm" min="0" max="100" value="14" oninput="updateSliderTotals()" class="w-full accent-emerald-500">
             </div>
 
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
                 <span>N's Zoroark ex Share</span>
-                <span id="slider-zr-val" class="font-mono font-bold text-slate-400">8%</span>
+                <span id="slider-zr-val" class="font-mono font-bold text-slate-400">15%</span>
               </div>
-              <input type="range" id="slider-zr" min="0" max="100" value="8" oninput="updateSliderTotals()" class="w-full accent-slate-500">
+              <input type="range" id="slider-zr" min="0" max="100" value="15" oninput="updateSliderTotals()" class="w-full accent-slate-500">
             </div>
 
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
                 <span>Alakazam / Dudunsparce</span>
-                <span id="slider-ak-val" class="font-mono font-bold text-purple-400">7%</span>
+                <span id="slider-ak-val" class="font-mono font-bold text-purple-400">8%</span>
               </div>
-              <input type="range" id="slider-ak" min="0" max="100" value="7" oninput="updateSliderTotals()" class="w-full accent-purple-500">
+              <input type="range" id="slider-ak" min="0" max="100" value="8" oninput="updateSliderTotals()" class="w-full accent-purple-500">
             </div>
 
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
                 <span>Slowking Share</span>
-                <span id="slider-sk-val" class="font-mono font-bold text-pink-400">6%</span>
+                <span id="slider-sk-val" class="font-mono font-bold text-pink-400">8%</span>
               </div>
-              <input type="range" id="slider-sk" min="0" max="100" value="6" oninput="updateSliderTotals()" class="w-full accent-pink-500">
+              <input type="range" id="slider-sk" min="0" max="100" value="8" oninput="updateSliderTotals()" class="w-full accent-pink-500">
             </div>
 
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
-                <span>Mega Excadrill / Crustle</span>
-                <span id="slider-ex-val" class="font-mono font-bold text-amber-400">5%</span>
+                <span>Mega Lopunny / Rayquaza / Excadrill</span>
+                <span id="slider-ex-val" class="font-mono font-bold text-amber-400">19%</span>
               </div>
-              <input type="range" id="slider-ex" min="0" max="100" value="5" oninput="updateSliderTotals()" class="w-full accent-amber-500">
+              <input type="range" id="slider-ex" min="0" max="100" value="19" oninput="updateSliderTotals()" class="w-full accent-amber-500">
             </div>
 
             <div class="space-y-1">
               <div class="flex justify-between text-slate-300">
-                <span>Charizard / Gardevoir (Other)</span>
-                <span id="slider-cz-val" class="font-mono font-bold text-sky-400">20%</span>
+                <span>Hydrapple / Crustle / Festival Lead</span>
+                <span id="slider-cz-val" class="font-mono font-bold text-sky-400">16%</span>
               </div>
-              <input type="range" id="slider-cz" min="0" max="100" value="20" oninput="updateSliderTotals()" class="w-full accent-sky-500">
+              <input type="range" id="slider-cz" min="0" max="100" value="16" oninput="updateSliderTotals()" class="w-full accent-sky-500">
             </div>
 
             <!-- 2nd-Order Counter-Meta Shift Toggle -->

@@ -918,6 +918,118 @@ class TestEngineMechanics(unittest.TestCase):
         ended_second = game.handle_action(('attack', 0), verbose=False)
         self.assertTrue(ended_second)  # Second attack ends turn!
 
+    def test_dec_2026_standard_catalog_and_archetype_legality(self):
+        """Verify full December 2026 Standard catalog (H/I/J) and 100% H/I/J legality of all 15 active archetypes."""
+        names = [c["name"] for c in self.factory.cards_data]
+        self.assertEqual(len(names), len(set(names)), "cards.json must have zero duplicate names")
+        std_cards = [c for c in self.factory.cards_data if c.get("standard_legal")]
+        self.assertGreaterEqual(len(std_cards), 1450)
+        ace_specs = [c for c in std_cards if c.get("is_ace_spec")]
+        self.assertGreaterEqual(len(ace_specs), 28)
+
+        legacy = getattr(game_engine_module, "LEGACY_ARCHETYPES", set())
+        active_archs = [n for n in game_engine_module.STANDARD_ARCHETYPES if n not in legacy]
+        self.assertGreaterEqual(len(active_archs), 15)
+        for name in active_archs:
+            dlist = game_engine_module.STANDARD_ARCHETYPES[name]
+            self.assertEqual(len(dlist), 60, f"{name} must be 60 cards")
+            rotated = [c for c in dlist if not self.factory.cards_by_name.get(c, {}).get("standard_legal")]
+            self.assertEqual(rotated, [], f"{name} contains rotated cards: {rotated}")
+
+    def test_dec_2026_meta_mechanics_rayquaza_lopunny_hydrapple_stadiums(self):
+        """Verify Mega Rayquaza ex, Mega Lopunny ex, Hydrapple ex, Battle Cage, Watchtower, Psyduck Damp, Air Balloon, Budew, Carmine, Neo Upper & Legacy Energy."""
+        p1 = Player("P1", ["Buneary"] * 30, self.factory)
+        p2 = Player("P2", ["Dwebble"] * 30, self.factory)
+        game = GameState(p1, p2)
+        game.setup_game(verbose=False)
+        game.turn_number = 2
+        p1.turns_taken = 1
+
+        # 1. Mega Lopunny ex: Gale Thrust (60 stationary -> 230 after retreating into Active) & Spiky Hopper shreds Crustle!
+        starter = self.factory.create_card("Buneary")
+        starter.attached_tool = self.factory.create_card("Air Balloon")
+        self.assertEqual(starter.get_effective_retreat_cost(p1, game), 0)
+        lopunny = self.factory.create_card("Mega Lopunny ex")
+        lopunny.attached_energy = [self.factory.create_card("Darkness Energy"), self.factory.create_card("Mist Energy")]
+        p1.active_pokemon = starter
+        p1.bench = [lopunny]
+        p2.active_pokemon = self.factory.create_card("Crustle")  # Mysterious Rock Inn
+        # Stationary Gale Thrust = 60 (blocked by Crustle ex-wall -> 0), Spiky Hopper shreds Crustle -> 160!
+        self.assertEqual(game.estimate_attack_damage(lopunny, p2.active_pokemon, lopunny.attacks[1], p1, p2), 160)
+        # Retreat Buneary -> Mega Lopunny ex moves to Active -> Gale Thrust = 230 vs non-wall target!
+        p2.active_pokemon = self.factory.create_card("Dragapult ex")
+        self.assertEqual(game.estimate_attack_damage(lopunny, p2.active_pokemon, lopunny.attacks[0], p1, p2), 60)
+        game.handle_action(('retreat', 0), verbose=False)
+        self.assertTrue(p1.active_pokemon.moved_to_active_this_turn)
+        self.assertEqual(game.estimate_attack_damage(lopunny, p2.active_pokemon, lopunny.attacks[0], p1, p2), 230)
+
+        # 2. Mega Rayquaza ex: Ruler's Roar on bench play & Storm Emerald (50x Fire + Lightning Energy in play)
+        ray = self.factory.create_card("Mega Rayquaza ex")
+        p1.hand = [ray]
+        p1.deck = [self.factory.create_card("Fire Energy"), self.factory.create_card("Buneary"), self.factory.create_card("Buneary"), self.factory.create_card("Buneary")]
+        game.handle_action(('play_pokemon', 0), verbose=False)
+        self.assertEqual(len(ray.attached_energy), 1)
+        ray.attached_energy.extend([self.factory.create_card("Lightning Energy"), self.factory.create_card("Fire Energy")])
+        # 3 Fire/Lightning energies attached -> 3 * 50 = 150 damage!
+        self.assertEqual(game.estimate_attack_damage(ray, p2.active_pokemon, ray.attacks[0], p1, p2), 150)
+
+        # 3. Hydrapple ex: Ripening Charge heals 30 & attaches Grass Energy; Syrup Storm = 30 + 30x Grass in play
+        apple = self.factory.create_card("Hydrapple ex")
+        apple.damage_counters = 50
+        p1.active_pokemon = apple
+        p1.bench = []
+        p1.hand = [self.factory.create_card("Grass Energy")]
+        game.handle_action(('use_pokemon_ability', 0, 'Ripening Charge'), verbose=False)
+        self.assertEqual(apple.damage_counters, 20)
+        self.assertEqual(len(apple.attached_energy), 1)
+        apple.attached_energy.append(self.factory.create_card("Grass Energy"))
+        self.assertEqual(game.estimate_attack_damage(apple, p2.active_pokemon, apple.attacks[0], p1, p2), 90)
+
+        # 4. Battle Cage prevents Dragapult ex Phantom Dive bench damage counters
+        pult = self.factory.create_card("Dragapult ex")
+        pult.attached_energy = [self.factory.create_card("Neo Upper Energy")]
+        self.assertTrue(pult.can_afford(pult.attacks[0]['cost'], game, p1, "Phantom Dive"))
+        p1.active_pokemon = pult
+        p2.active_pokemon = self.factory.create_card("Mega Rayquaza ex")
+        benched_drilbur = self.factory.create_card("Drilbur")
+        p2.bench = [benched_drilbur]
+        game.active_stadium = self.factory.create_card("Battle Cage")
+        game._handle_attack(0, verbose=False)
+        self.assertEqual(benched_drilbur.damage_counters, 0)
+
+        # 5. Team Rocket's Watchtower suppresses Colorless Abilities (Mega Kangaskhan ex Run Errand)
+        kanga = self.factory.create_card("Mega Kangaskhan ex")
+        p1.active_pokemon = kanga
+        game.active_stadium = self.factory.create_card("Team Rocket's Watchtower")
+        self.assertFalse(kanga.is_ability_active(game))
+
+        # 6. Psyduck Damp suppresses Dusknoir Cursed Blast
+        dusknoir = self.factory.create_card("Dusknoir")
+        p1.bench = [dusknoir]
+        p2.bench = [self.factory.create_card("Psyduck")]
+        self.assertFalse(dusknoir.is_ability_active(game))
+
+        # 7. Carmine playable on P1 Turn 1; Budew Itchy Pollen locks opponent Items next turn
+        game.turn_number = 0
+        game.supporter_played_this_turn = False
+        p1.hand = [self.factory.create_card("Carmine")]
+        self.assertIn(('play_supporter', 0), game.get_legal_moves())
+
+        budew = self.factory.create_card("Budew")
+        p1.active_pokemon = budew
+        game.turn_number = 2
+        game._handle_attack(0, verbose=False)
+        self.assertEqual(game.item_locked_turn, 3)
+
+        # 8. Legacy Energy reduces Prize cards taken by 1 when KO'd by attack damage
+        victim = self.factory.create_card("Fezandipiti ex")  # 2 Prizes
+        victim.attached_energy = [self.factory.create_card("Legacy Energy")]
+        victim.damage_counters = 210
+        p2.active_pokemon = victim
+        p1_prizes = len(p1.prize_cards)
+        game._handle_simultaneous_knockouts(0, verbose=False, from_attack_damage=True)
+        self.assertEqual(len(p1.prize_cards), p1_prizes - 1)
+
 
 if __name__ == '__main__':
     unittest.main()
